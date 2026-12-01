@@ -46,6 +46,7 @@
 7. Language models, image captioning: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-07-rnn.ipynb)
 8. Архитектура трансформера: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-08-transformer.ipynb)
 9. Оптимизация нейросетей: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-09-distillation)
+10. BERT, question answering: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-10-bert.ipynb)
 
 ## Маленькие домашние задания
 
