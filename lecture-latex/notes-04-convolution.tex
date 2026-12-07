@@ -1,0 +1,314 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,matrix}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+
+\title{Deep Learning 1\\Lecture 4: The Convolution Operation}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Inductive bias}
+
+\emph{Inductive bias} is knowledge about the structure of the data that we use when choosing the architecture. An image is a tensor $H \times W \times 3$ (height, width, RGB channels). Two properties of images are especially important:
+\begin{itemize}
+  \item \textbf{Locality:} neighbouring pixels are strongly related, distant ones much less.
+  \item \textbf{Translation:} a cat in the corner is still a cat. If the object is shifted, we want the network's features to be shifted in the same way (\emph{equivariance}), and the final answer not to change (\emph{invariance}).
+\end{itemize}
+An MLP ignores both: it flattens the image into a vector, treats every pixel separately, and the number of parameters is huge. For a $224 \times 224 \times 3$ image and only $1000$ hidden neurons the first layer already has $224 \cdot 224 \cdot 3 \cdot 1000 \approx 1.5 \cdot 10^8$ weights.
+
+\section{Convolution}
+
+\subsection{Definition}
+
+Take a small matrix of weights, the \emph{kernel} (or \emph{filter}) $\alpha \in \mathbb{R}^{k \times k}$, and slide it over the image. At every position compute the sum of elementwise products of the kernel and the patch under it:
+\[
+y_{ij} = \sum_{a=1}^{k} \sum_{b=1}^{k} \alpha_{ab}\, x_{i + a - 1,\; j + b - 1}.
+\]
+For a $4 \times 4$ input and a $2 \times 2$ kernel the output is $3 \times 3$:
+\[
+y_{11} = \sum_{i, j \in \{1, 2\}} \alpha_{ij}\, x_{ij}, \qquad
+y_{12} = \sum_{i, j \in \{1, 2\}} \alpha_{ij}\, x_{i, j+1}, \qquad \dots
+\]
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.7]
+  % input 4x4
+  \draw (0,0) grid (4,4);
+  \fill[gray!30] (0,2) rectangle (2,4);
+  \draw (0,0) grid (4,4);
+  \node at (0.5,3.5) {\small $x_{11}$};
+  \node at (1.5,2.5) {\small $x_{22}$};
+  \node at (2.5,1.5) {\small $x_{33}$};
+  \node at (3.5,0.5) {\small $x_{44}$};
+  \node at (2,-0.6) {input $4 \times 4$};
+  % kernel
+  \begin{scope}[shift={(5.5,1)}]
+    \draw (0,0) grid (2,2);
+    \node at (0.5,1.5) {\small $\alpha_{11}$};
+    \node at (1.5,1.5) {\small $\alpha_{12}$};
+    \node at (0.5,0.5) {\small $\alpha_{21}$};
+    \node at (1.5,0.5) {\small $\alpha_{22}$};
+    \node[align=center] at (1,-0.9) {kernel\\(learnable)};
+  \end{scope}
+  % output
+  \begin{scope}[shift={(9.5,0.5)}]
+    \fill[gray!30] (0,2) rectangle (1,3);
+    \draw (0,0) grid (3,3);
+    \node at (0.5,2.5) {\small $y_{11}$};
+    \node at (1.5,1.5) {\small $y_{22}$};
+    \node at (2.5,0.5) {\small $y_{33}$};
+    \node at (1.5,-1.1) {output $3 \times 3$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The kernel applied to the shaded $2 \times 2$ patch gives $y_{11}$; then it is shifted by one pixel.}
+\end{figure}
+
+\begin{remark}
+Strictly speaking this is cross-correlation; the mathematical convolution flips the kernel. Since the kernel is learned, the difference does not matter, and deep learning frameworks call this operation convolution.
+\end{remark}
+
+\subsection{Classical filters}
+
+Before deep learning, kernels were designed by hand:
+\[
+\text{blur:}\quad \frac19 \begin{bmatrix} 1 & 1 & 1 \\ 1 & 1 & 1 \\ 1 & 1 & 1 \end{bmatrix},
+\qquad
+\text{edges (borders):}\quad \frac18 \begin{bmatrix} -1 & -1 & -1 \\ -1 & 8 & -1 \\ -1 & -1 & -1 \end{bmatrix}.
+\]
+The blur filter replaces each pixel by the mean of its neighbourhood. The entries of the edge filter sum to zero, so on a region of constant colour it outputs $0$, and it reacts only where intensity changes. In a CNN the entries $\alpha_{ij}$ are \emph{trainable parameters}, just like the weight matrix of a linear layer, and the network learns which filters it needs.
+
+\subsection{Convolution is a constrained linear layer}
+
+The output depends on the input linearly, so convolution is a linear layer $y = Ax$ with a very special matrix. In 1D with kernel $(\alpha_1, \alpha_2, \alpha_3)$ and input of length $5$:
+\[
+\begin{pmatrix} y_1 \\ y_2 \\ y_3 \end{pmatrix}
+=
+\begin{pmatrix}
+\alpha_1 & \alpha_2 & \alpha_3 & 0 & 0 \\
+0 & \alpha_1 & \alpha_2 & \alpha_3 & 0 \\
+0 & 0 & \alpha_1 & \alpha_2 & \alpha_3
+\end{pmatrix}
+\begin{pmatrix} x_1 \\ x_2 \\ x_3 \\ x_4 \\ x_5 \end{pmatrix}.
+\]
+The matrix is sparse (locality: each output sees only $k$ inputs) and the same weights repeat in every row (\emph{weight sharing}). Instead of $H W \cdot H_{\text{out}} W_{\text{out}}$ parameters we have only $k^2$.
+
+\paragraph{Translation equivariance.} Let $(S_t x)_i = x_{i - t}$ be a shift. Then, ignoring borders,
+\[
+(\alpha * S_t x)_i = \sum_a \alpha_a x_{i + a - 1 - t} = (\alpha * x)_{i - t} = \bigl(S_t (\alpha * x)\bigr)_i,
+\]
+i.e.\ shifting the input shifts the output. This is exactly the inductive bias we wanted.
+
+\section{Hyperparameters of a convolution}
+
+\subsection{Kernel size}
+Kernel size $k$: $2 \times 2$, $3 \times 3$, \dots, or rectangular $k_1 \times k_2$. The number of parameters is $k^2$ (or $k_1 k_2$) per input--output channel pair.
+
+\subsection{Stride}\label{sec:stride}
+Stride $s$ is the number of pixels by which the kernel is shifted. For an $H \times H$ input, kernel $k$, stride $s$ (no padding) the output size is
+\[
+H_{\text{out}} = \Bigl\lfloor \frac{H - k}{s} \Bigr\rfloor + 1 = \Bigl\lceil \frac{H - k + 1}{s} \Bigr\rceil .
+\]
+Indeed, the kernel starts at positions $1, 1 + s, 1 + 2s, \dots$ and must fit: $1 + js + k - 1 \le H$, so $j \le \frac{H - k}{s}$.
+
+\subsection{Padding}
+Padding $p$ is the size of a frame added around the image, usually filled with zeros (\emph{pad with zeros}). Without padding the image shrinks after every layer and border pixels take part in fewer outputs. With stride $1$ and odd $k$, the choice
+\[
+p = \frac{k - 1}{2} \quad (\texttt{(k-1)//2})
+\]
+keeps the size unchanged (``same'' padding).
+
+\subsection{Dilation}
+\textbf{Idea:} the kernel elements are applied not to consecutive pixels but with step $d$. It is as if $d - 1$ zeros (``holes'') were inserted between the kernel weights. The number of parameters does not change, but the covered area grows.
+
+\textbf{Example (1D, kernel $k = 3$, weights $w_0, w_1, w_2$):}
+\begin{itemize}
+  \item $d = 1$, ordinary convolution: $y_i = w_0 x_i + w_1 x_{i+1} + w_2 x_{i+2}$, the kernel looks at $x_i, x_{i+1}, x_{i+2}$;
+  \item $d = 2$: $y_i = w_0 x_i + w_1 x_{i+2} + w_2 x_{i+4}$, the kernel looks at $x_i, x_{i+2}, x_{i+4}$.
+\end{itemize}
+In general,
+\[
+y_i = \sum_{j=0}^{k-1} w_j\, x_{i + d \cdot j}, \qquad
+k_{\text{eff}} = k + (k - 1)(d - 1) = d(k - 1) + 1 .
+\]
+A dilated kernel looks like a ``defocused'' version of the usual one.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.45]
+  \foreach \d/\ox/\lab in {1/0/{$d = 1$}, 2/8/{$d = 2$}, 3/16/{$d = 3$}} {
+    \draw[gray!60] (\ox,0) grid (\ox+7,7);
+    \foreach \a in {0,1,2} \foreach \b in {0,1,2}
+      \fill[black] (\ox+0.5+\a*\d,6.5-\b*\d) circle (0.25);
+    \node at (\ox+3.5,-0.8) {\lab};
+  }
+\end{tikzpicture}
+\caption{A $3 \times 3$ kernel with dilation $1, 2, 3$: effective size $3, 5, 7$ with the same $9$ weights.}
+\end{figure}
+
+\subsection{Output size in general}
+Combining everything (this is the formula from the PyTorch documentation):
+\[
+H_{\text{out}} = \Bigl\lfloor \frac{H_{\text{in}} + 2p - d(k - 1) - 1}{s} \Bigr\rfloor + 1 .
+\]
+The same formula holds for $W_{\text{out}}$ with the parameters along the width.
+
+\paragraph{Derivation.} Work along one axis with $0$-based indices.
+\begin{enumerate}
+  \item After padding the input has length $H_{\text{in}} + 2p$, with indices $0, \dots, H_{\text{in}} + 2p - 1$.
+  \item A dilated kernel occupies positions $0, d, 2d, \dots, d(k - 1)$ relative to its start, i.e.\ $k_{\text{eff}} = d(k - 1) + 1$ cells.
+  \item The kernel starts at positions $0, s, 2s, \dots, js$, and its last cell must stay inside the input:
+  \[
+  js + d(k - 1) \le H_{\text{in}} + 2p - 1
+  \iff
+  j \le \frac{H_{\text{in}} + 2p - d(k - 1) - 1}{s}.
+  \]
+  \item The admissible values are $j = 0, 1, \dots, \bigl\lfloor \frac{H_{\text{in}} + 2p - d(k - 1) - 1}{s} \bigr\rfloor$, which gives the formula above.
+\end{enumerate}
+
+\paragraph{Special cases.}
+\begin{itemize}
+  \item $d = 1$, $p = 0$: $H_{\text{out}} = \lfloor (H - k)/s \rfloor + 1$ (Section~\ref{sec:stride}).
+  \item $d = 1$, $s = 1$, $p = (k - 1)/2$: $H_{\text{out}} = H_{\text{in}}$ (``same'' padding).
+  \item $s = 1$: $H_{\text{out}} = H_{\text{in}} + 2p - k_{\text{eff}} + 1$.
+\end{itemize}
+
+\begin{example}
+$H_{\text{in}} = 7$, $k = 3$, $d = 2$, $p = 0$, $s = 1$. Then $k_{\text{eff}} = 5$ and
+\[
+H_{\text{out}} = \Bigl\lfloor \frac{7 - 4 - 1}{1} \Bigr\rfloor + 1 = 3 .
+\]
+Check: the kernel covers the positions $\{0, 2, 4\}$, $\{1, 3, 5\}$, $\{2, 4, 6\}$, i.e.\ three placements.
+\end{example}
+
+\section{Receptive field}
+
+The \emph{receptive field} of an output neuron is the region of the input image that affects its value. For an $H \times W$ image it is a region $H_0 \times W_0$ with $H_0 \le H$, $W_0 \le W$. A single $k \times k$ convolution has receptive field $k \times k$; deeper layers see larger regions.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.55]
+  \draw (0,0) rectangle (1,8);
+  \node at (0.5,8.6) {image};
+  \draw (4,2) rectangle (5,6);
+  \draw (7,3) rectangle (8,5);
+  \draw (10,3.6) rectangle (11,4.4);
+  \fill[gray!40] (0,1) rectangle (1,7); \draw (0,0) rectangle (1,8);
+  \fill[gray!40] (4,2.5) rectangle (5,5.5); \draw (4,2) rectangle (5,6);
+  \fill[gray!40] (7,3.4) rectangle (8,4.6); \draw (7,3) rectangle (8,5);
+  \fill[black] (10.5,4) circle (0.15);
+  \draw[dashed] (1,7) -- (4,5.5); \draw[dashed] (1,1) -- (4,2.5);
+  \draw[dashed] (5,5.5) -- (7,4.6); \draw[dashed] (5,2.5) -- (7,3.4);
+  \draw[dashed] (8,4.6) -- (10.5,4); \draw[dashed] (8,3.4) -- (10.5,4);
+  \node at (6,8.6) {layers $\rightarrow$};
+  \node[align=center] at (0.5,-1) {$H_0 \times W_0$};
+\end{tikzpicture}
+\caption{The receptive field of one output neuron grows with depth.}
+\end{figure}
+
+For a stack of layers with kernel sizes $k_l$ and strides $s_l$ the receptive field size satisfies
+\[
+r_0 = 1, \qquad r_l = r_{l-1} + (k_l - 1) \prod_{j < l} s_j .
+\]
+For $n$ layers of $3 \times 3$ convolutions with stride $1$ this gives $2n + 1$. For example, two $3 \times 3$ layers have the same receptive field as one $5 \times 5$ layer, with $18$ instead of $25$ parameters (per channel pair) and an extra non-linearity in between.
+
+We want the receptive field to be large enough to cover the objects we are looking for. Ways to increase it: more layers, stride $> 1$, pooling, and dilation (with dilation, $k_l$ is replaced by $k_{\text{eff}}$, so the receptive field is larger).
+
+\section{Multichannel convolution}
+
+\subsection{Tensor layout}
+An image (or a feature map) has several channels. Layouts differ between libraries:
+\[
+H \times W \times C \;\text{ — numpy}, \qquad C \times H \times W \;\text{ — PyTorch}
+\]
+(and a batch in PyTorch is $N \times C \times H \times W$). In a CNN, the number of channels usually grows while the spatial size shrinks, e.g.\ $3 \times H \times W \to \dots \to 1024 \times h \times w$ with $h < H$, $w < W$.
+
+\subsection{Definition}
+Let the input be $X\colon C_{\text{in}} \times H_{\text{in}} \times W_{\text{in}}$ and the output, the \emph{feature map}, $Y\colon C_{\text{out}} \times H_{\text{out}} \times W_{\text{out}}$. The weights form a tensor
+\[
+\alpha\colon\; C_{\text{in}} \times C_{\text{out}} \times K_H \times K_W,
+\]
+i.e.\ $C_{\text{in}} \cdot C_{\text{out}}$ matrices of size $K_H \times K_W$ (PyTorch stores them as $C_{\text{out}} \times C_{\text{in}} \times K_H \times K_W$). For $1 \le i \le C_{\text{out}}$:
+\[
+y_i = \sum_{j=1}^{C_{\text{in}}} x_j * \alpha_{ji} + b_i, \qquad b \in \mathbb{R}^{C_{\text{out}}},
+\]
+where $x_j$ is the $j$-th input channel, $*$ is the 2D convolution from above and $y_i$ is the $i$-th output channel. Compare with an MLP layer $Wx + b$, $b \in \mathbb{R}^{d_n}$: the matrix entry $W_{ij}$ is replaced by a convolution with the kernel $\alpha_{ji}$. The number of parameters is $C_{\text{in}} C_{\text{out}} K_H K_W + C_{\text{out}}$.
+
+\begin{example}[$1 \times 1$ convolution]
+Let $X\colon 2 \times 2 \times 2$ (two channels $x_1, x_2$ of size $2 \times 2$) and $Y\colon 3 \times 2 \times 2$ with a $1 \times 1$ kernel. The number of weights is $C_{\text{in}} C_{\text{out}} K_H K_W = 2 \cdot 3 \cdot 1 \cdot 1 = 6$. For $1 \le j \le 3$,
+\[
+y_j = \alpha_{1j}\, x_1 + \alpha_{2j}\, x_2,
+\]
+where $\alpha_{ij}$ are scalars and $x_i$ are $2 \times 2$ matrices. So a $1 \times 1$ convolution is a linear layer applied to the channel vector of every pixel independently. It is used to change the number of channels cheaply.
+\end{example}
+
+\section{Pooling}
+
+Pooling reduces the spatial size of the feature map. It works like a convolution, but instead of the scalar product with a kernel it takes the maximum (or the mean) over the window. It has no parameters and is applied to every channel separately.
+
+\paragraph{Max pooling.}
+\[
+y = \max_{(i, j) \in \text{window}} x_{ij}.
+\]
+The gradient flows only to the element where the maximum is attained. Max pooling also gives a little invariance to small shifts.
+
+\paragraph{Average pooling.} For a $k_1 \times k_2$ window
+\[
+y = \frac{1}{k_1 k_2} \sum_{(i, j) \in \text{window}} x_{ij}.
+\]
+Usually $\text{stride} = \text{kernel size}$, so the windows do not overlap; e.g.\ a $2 \times 2$ pooling halves both sides.
+
+\paragraph{Adaptive pooling.}
+\textbf{Idea:} we specify not the kernel and stride but the output size $H_{\text{out}} \times W_{\text{out}}$ (a fixed tensor size). The pooling windows are chosen automatically for every input anew. Therefore an input of any size is turned into an output of fixed size.
+
+\textbf{How the windows are computed} (PyTorch, separately along each axis, $0$-indexed). For output index $i$ the window is the half-open interval $[\text{start}_i, \text{end}_i)$, where
+\[
+\text{start}_i = \Bigl\lfloor \frac{i \cdot H_{\text{in}}}{H_{\text{out}}} \Bigr\rfloor, \qquad
+\text{end}_i = \Bigl\lceil \frac{(i + 1) \cdot H_{\text{in}}}{H_{\text{out}}} \Bigr\rceil .
+\]
+Over this window the maximum (\texttt{AdaptiveMaxPool}) or the mean (\texttt{AdaptiveAvgPool}) is taken.
+
+\begin{example}[divisible, $H_{\text{in}} = 8$, $H_{\text{out}} = 4$]
+Windows: $[0, 2), [2, 4), [4, 6), [6, 8)$. This is exactly ordinary pooling with $k = s = 2$.
+\end{example}
+
+\begin{example}[not divisible, $H_{\text{in}} = 5$, $H_{\text{out}} = 3$]
+The windows are
+\begin{itemize}
+  \item $i = 0$: $[0, \lceil 5/3 \rceil) = [0, 2)$, i.e.\ indices $\{0, 1\}$;
+  \item $i = 1$: $[\lfloor 5/3 \rfloor, \lceil 10/3 \rceil) = [1, 4)$, i.e.\ indices $\{1, 2, 3\}$;
+  \item $i = 2$: $[\lfloor 10/3 \rfloor, \lceil 15/3 \rceil) = [3, 5)$, i.e.\ indices $\{3, 4\}$.
+\end{itemize}
+Here the windows have different sizes and overlap. This cannot be obtained with ordinary pooling with a single $k$ and $s$.
+\end{example}
+
+\paragraph{Application: classification head.} Suppose we want to classify images into $n$ classes, and images have different sizes. The convolutional part maps an image $C \times H_1 \times W_1$ to a feature map $C_{\text{out}} \times H^1_{\text{out}} \times W^1_{\text{out}}$, and an image $C \times H_2 \times W_2$ to $C_{\text{out}} \times H^2_{\text{out}} \times W^2_{\text{out}}$; the spatial sizes differ. Adaptive pooling (max or average) to a fixed $H_{\text{out}} \times W_{\text{out}}$ makes them equal, then we flatten into a vector and apply a linear layer:
+\[
+\text{CNN} \;\to\; \text{AdaptivePool}(H_{\text{out}}, W_{\text{out}}) \;\to\; \text{flatten} \;\to\; \text{Linear}(C_{\text{in}} \to n),
+\]
+\[
+C_{\text{in}} = C_{\text{out}} \cdot H_{\text{out}} \cdot W_{\text{out}} .
+\]
+The most common choice is $H_{\text{out}} = W_{\text{out}} = 1$ (\emph{global average pooling}).
+
+\end{document}

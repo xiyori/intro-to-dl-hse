@@ -1,0 +1,347 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+
+\newcommand{\acc}[3]{%
+\begin{center}
+\begin{tabular}{ccc}
+\toprule
+Top-1 acc & Top-5 acc & \#params \\
+\midrule
+#1 & #2 & #3 \\
+\bottomrule
+\end{tabular}
+\end{center}}
+
+\title{Deep Learning 1\\Lecture 5: Convolutional Neural Network Architectures}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\noindent All accuracy tables are ImageNet validation results as reported by \texttt{torchvision} (for MobileNet and NASNet: by TensorFlow models).
+
+\section{LeNet (1998)}
+
+LeNet (LeCun et al., 1998) is the first successful CNN, designed for handwritten digit recognition.
+\begin{itemize}
+  \item \textbf{Convolutions and subsampling} (i.e.\ pooling) to extract features.
+  \item \textbf{Sigmoid} activation function.
+  \item \textbf{Fully-connected network} as a classification head.
+  \item Works only with a \emph{fixed image size} ($32 \times 32$): the flattened feature map is fed into a linear layer with a fixed number of inputs. (Compare with adaptive pooling, Lecture 4.)
+\end{itemize}
+
+\section{ImageNet and ILSVRC}
+
+The ImageNet Large Scale Visual Recognition Challenge (ILSVRC):
+\begin{itemize}
+  \item $1000$ classes;
+  \item ILSVRC-2012: $1.2$M training images ($\sim 150$ GB);
+  \item currently more than $14$M images in the whole ImageNet;
+  \item it sped up the development of deep learning a lot.
+\end{itemize}
+Top-5 error of the winners (the prediction is correct if the true class is among the $5$ most probable):
+
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+Year & Model & Top-5 error, \% & Number of layers \\
+\midrule
+2010 & NEC (shallow) & 28.2 & -- \\
+2011 & Xerox (shallow) & 25.8 & -- \\
+2012 & AlexNet & 16.4 & 8 \\
+2013 & ZFNet & 11.7 & 8 \\
+2014 & VGG & 7.3 & 19 \\
+2014 & GoogLeNet & 6.7 & 22 \\
+-- & human performance & 5.1 & -- \\
+2015 & ResNet & 3.5 & 152 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Starting from 2012 (the deep learning era) all winners are convolutional networks, and they get deeper and deeper.
+
+\section{AlexNet (2012)}
+
+\begin{itemize}
+  \item Max pooling and \textbf{ReLU} non-linearity (instead of sigmoid).
+  \item \textbf{Dropout} and \textbf{image augmentations} to reduce overfitting.
+  \item Trained for $5$--$6$ days on two NVIDIA GTX 580 3GB GPUs.
+\end{itemize}
+\acc{56.5}{79.0}{61.1M}
+
+\subsection{Image augmentations}
+
+Augmentations are random transformations of training images that do not change the class: horizontal flip, crop, blur, contrast, hue / saturation / value, gamma correction, etc. They effectively enlarge the dataset and teach the network the invariances we want. The standard ImageNet pipeline in \texttt{torchvision}:
+\begin{verbatim}
+import torchvision.transforms as T
+
+train_transform = T.Compose([
+    T.RandomResizedCrop(224),
+    T.RandomHorizontalFlip(),
+    T.ToTensor(),
+    T.Normalize(mean=[0.485, 0.456, 0.406],
+                std=[0.229, 0.224, 0.225]),
+])
+
+test_transform = T.Compose([
+    T.Resize(256),
+    T.CenterCrop(224),
+    T.ToTensor(),
+    T.Normalize(mean=[0.485, 0.456, 0.406],
+                std=[0.229, 0.224, 0.225]),
+])
+\end{verbatim}
+Random transforms are used only for training; at test time the image is resized and centre-cropped deterministically. \texttt{Normalize} subtracts the per-channel mean and divides by the standard deviation computed on ImageNet.
+
+\section{VGG (2014)}
+
+\begin{itemize}
+  \item Visual Geometry Group (University of Oxford).
+  \item Deeper than AlexNet: $16$ or $19$ layers.
+  \item Only small convolutional kernels ($3 \times 3$) and more balanced computations. Two stacked $3 \times 3$ convolutions have the receptive field of one $5 \times 5$ (three have that of $7 \times 7$), with fewer parameters ($2 \cdot 9 = 18 < 25$ per channel pair) and more non-linearities.
+  \item Does not train end-to-end because of vanishing gradients; it was trained in a few stages with increasing depth.
+  \item $2$--$3$ weeks on $4$ NVIDIA Titan Black GPUs.
+\end{itemize}
+VGG-19:
+\acc{72.4}{90.9}{143.7M}
+
+\section{GoogLeNet / Inception (2014)}
+
+\begin{itemize}
+  \item Parallel computational blocks: the architecture is not sequential.
+  \item Uses convolutions with different kernel sizes in parallel.
+  \item Does not train end-to-end either: it needs \emph{auxiliary classifiers} (small heads with their own softmax attached to intermediate layers) to propagate the gradient to early layers.
+\end{itemize}
+\acc{69.8}{89.5}{6.6M}
+
+\paragraph{Inception module.} The input goes through four branches in parallel: $1 \times 1$ conv, $3 \times 3$ conv, $5 \times 5$ conv and $3 \times 3$ max pooling; the outputs are concatenated along channels. In the naive version the $5 \times 5$ convolutions on many channels are very expensive, so the module \textbf{reduces the number of channels with $1 \times 1$ convolutions} before them, which reduces computation time and memory.
+
+\begin{example}
+Input $28 \times 28 \times 192$, a $5 \times 5$ convolution to $32$ channels. The number of multiplications is
+\[
+28 \cdot 28 \cdot 32 \cdot (5 \cdot 5 \cdot 192) \approx 120\text{M}.
+\]
+With a $1 \times 1$ convolution to $16$ channels first:
+\[
+28 \cdot 28 \cdot 16 \cdot 192 + 28 \cdot 28 \cdot 32 \cdot (5 \cdot 5 \cdot 16) \approx 2.4\text{M} + 10.0\text{M} = 12.4\text{M},
+\]
+about $10$ times cheaper.
+\end{example}
+
+\section{ResNet (2015)}
+
+\subsection{Residual (skip) connections}
+
+Instead of learning a mapping $y = \mathcal{F}(x)$ directly, a block learns a correction to the identity:
+\[
+y = \mathcal{F}(x) + x .
+\]
+Compare the gradients:
+\[
+y = \mathcal{F}(x) \;\Rightarrow\; \frac{\partial l}{\partial x} = \frac{\partial l}{\partial y} \frac{\partial \mathcal{F}}{\partial x},
+\qquad
+y = \mathcal{F}(x) + x \;\Rightarrow\; \frac{\partial l}{\partial x} = \frac{\partial l}{\partial y} \frac{\partial \mathcal{F}}{\partial x} + \frac{\partial l}{\partial y}.
+\]
+The second term is passed backwards unchanged, so even if $\frac{\partial \mathcal{F}}{\partial x}$ is small, the gradient reaches early layers. Moreover, if a block is not needed, it is easy to learn $\mathcal{F} \approx 0$, so adding layers should not make things worse.
+
+\subsection{Residual block}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, minimum width=1.5cm, minimum height=7mm},
+  >=Stealth, node distance=4mm]
+  \node (in) {$x$};
+  \node[box, right=of in] (c1) {Conv $3\times3$};
+  \node[box, right=of c1] (b1) {BN};
+  \node[box, right=of b1] (r1) {ReLU};
+  \node[box, right=of r1] (c2) {Conv $3\times3$};
+  \node[box, right=of c2] (b2) {BN};
+  \node[draw, circle, inner sep=1pt, right=of b2] (plus) {$+$};
+  \node[box, right=of plus] (r2) {ReLU};
+  \draw[->] (in) -- (c1);
+  \draw[->] (c1) -- (b1);
+  \draw[->] (b1) -- (r1);
+  \draw[->] (r1) -- (c2);
+  \draw[->] (c2) -- (b2);
+  \draw[->] (b2) -- (plus);
+  \draw[->] (plus) -- (r2);
+  \draw[->] (in.south) -- ++(0,-0.9) -| node[pos=0.25, below] {identity} (plus.south);
+\end{tikzpicture}
+\caption{Residual block of ResNet-18/34.}
+\end{figure}
+
+\subsection{ResNet}
+\begin{itemize}
+  \item Residual connections make the gradient flow better, so we can stack \emph{much} more layers ($152$ instead of $\sim 20$).
+  \item Batch Normalization to stabilize training.
+  \item No max pooling inside blocks: strided convolutions are used for downsampling instead.
+  \item Global average pooling of the resulting feature map, so the network processes images of arbitrary size.
+\end{itemize}
+ResNet-152:
+\acc{78.3}{94.0}{60.2M}
+
+\paragraph{Why do skip connections help?} Visualizations of the loss surface (Li et al., 2017) show that without skip connections the landscape of a deep network (ResNet-56) is chaotic with many sharp local minima, and with skip connections it becomes smooth and nearly convex around the minimum.
+
+\paragraph{ResNet legacy.}
+\begin{itemize}
+  \item All modern architectures use residual connections, even non-convolutional ones (e.g.\ transformers).
+  \item Direct successors: WideResNet (Zagoruyko and Komodakis, 2016), ResNeXt (Xie et al., 2016), Pre-activation ResNet (He et al., 2016).
+  \item ResNet-18/34/50 are the most frequent CNN baselines.
+\end{itemize}
+
+\section{DenseNet (2016)}
+
+\begin{itemize}
+  \item Any two layers inside a dense block are connected: layer $l$ receives the feature maps of all previous layers, $x_l = H_l\bigl([x_0, x_1, \dots, x_{l-1}]\bigr)$.
+  \item Feature maps are \emph{concatenated} along channels (not summed as in ResNet).
+  \item Very narrow layers (each adds a small number of channels).
+  \item Fewer parameters than ResNet.
+\end{itemize}
+DenseNet-201:
+\acc{76.9}{93.4}{20.0M}
+
+\section{MobileNet (2017)}
+
+\begin{itemize}
+  \item A lightweight architecture to be used on mobile devices.
+  \item Uses a combination of \textbf{depthwise} and \textbf{pointwise} convolution instead of a regular one (\emph{depthwise separable convolution}):
+  \begin{itemize}
+    \item depthwise: a separate $k \times k$ kernel for every input channel, no mixing between channels;
+    \item pointwise: a $1 \times 1$ convolution that mixes channels.
+  \end{itemize}
+\end{itemize}
+For an $F \times F$ feature map with $M$ input and $N$ output channels and a $k \times k$ kernel, the number of multiplications is
+\[
+\text{regular: } k^2 M N F^2, \qquad \text{separable: } k^2 M F^2 + M N F^2,
+\qquad \frac{\text{separable}}{\text{regular}} = \frac{1}{N} + \frac{1}{k^2}.
+\]
+For $k = 3$ this is $8$--$9$ times cheaper. The number of parameters drops by the same factor.
+
+MobileNet-v1:
+\acc{70.9}{89.9}{4.2M}
+
+\section{NASNet (2017)}
+
+\begin{itemize}
+  \item Neural Architecture Search (NAS): meta-optimization of the convolutional architecture.
+  \item Optimize the architecture on a small dataset (CIFAR-10), then transfer it to a large one (ImageNet).
+  \item Search for the optimal structure of two cells: the \emph{Normal cell} (keeps the spatial size) and the \emph{Reduction cell} (halves it); the network is a stack of these cells.
+  \item A so-called \emph{controller network} predicts the cell structure; it is trained with reinforcement learning, the reward being the accuracy of the resulting network.
+\end{itemize}
+NASNet-A:
+\acc{74.0}{91.6}{5.3M}
+
+\section{EfficientNet (2019)}
+
+\begin{itemize}
+  \item Based on MNAS (mobile NAS).
+  \item Finds the optimal scaling of network \textbf{width}, \textbf{depth} and \textbf{image resolution} for different FLOPS budgets. Instead of scaling one of them, all three are scaled together (\emph{compound scaling}): $\text{depth} \propto \alpha^\varphi$, $\text{width} \propto \beta^\varphi$, $\text{resolution} \propto \gamma^\varphi$, where $\alpha, \beta, \gamma$ are found by a small grid search and $\varphi$ controls the budget. This gives the family B0--B7.
+\end{itemize}
+EfficientNet-B0:
+\acc{77.7}{93.5}{5.3M}
+
+\section{Beyond classical CNNs}
+
+\paragraph{Non-convolutional architectures.}
+\begin{itemize}
+  \item Current state-of-the-art (SOTA) models are non-convolutional architectures; today's best models are usually transformers (to be discussed later), and there are also MLP-based models such as MLP-Mixer.
+  \item Convolutions are still frequently used.
+  \item CNNs are still popular, being faster and easier to train.
+\end{itemize}
+
+\paragraph{ConvNeXt (2022).} ``A ConvNet for the 2020s'': a new promising convolutional architecture. Main idea: mimic the internal structure of a transformer (large kernels, inverted bottlenecks, LayerNorm, GELU, fewer activations) within a pure CNN.
+
+ConvNeXt-Base:
+\acc{84.0}{96.9}{88.6M}
+
+\section{Summary table}
+
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+Model & Year & Top-1, \% & Top-5, \% & \#params \\
+\midrule
+AlexNet & 2012 & 56.5 & 79.0 & 61.1M \\
+VGG-19 & 2014 & 72.4 & 90.9 & 143.7M \\
+GoogLeNet & 2014 & 69.8 & 89.5 & 6.6M \\
+ResNet-152 & 2015 & 78.3 & 94.0 & 60.2M \\
+DenseNet-201 & 2016 & 76.9 & 93.4 & 20.0M \\
+MobileNet-v1 & 2017 & 70.9 & 89.9 & 4.2M \\
+NASNet-A & 2017 & 74.0 & 91.6 & 5.3M \\
+EfficientNet-B0 & 2019 & 77.7 & 93.5 & 5.3M \\
+ConvNeXt-Base & 2022 & 84.0 & 96.9 & 88.6M \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Transfer learning}
+
+How to deal with small datasets? Training a large network from scratch on, say, CIFAR-10 leads to overfitting. The main idea of transfer learning is to \emph{re-use network weights or feature maps obtained on a different dataset}.
+
+A network is split into a \emph{backbone} (body, the convolutional encoder producing a feature map) and a \emph{head} (usually a linear layer producing the outputs).
+\begin{itemize}
+  \item \textbf{Pre-training:} train the full network (backbone and head) on a large dataset (e.g.\ ImageNet) for the pre-training task.
+  \item \textbf{Fine-tuning (FT):} drop the pre-training head, replace it with a randomly initialized head for the downstream task, and train both the new head and the backbone on the small downstream dataset.
+  \item \textbf{Linear probing (LP):} train only the new head on top of the frozen backbone.
+  \item LP is faster (we train only a linear model); FT is generally better.
+  \item It is possible to freeze only a part of the backbone layers (usually the early ones, which extract generic features such as edges and textures).
+  \item It is possible to pre-train without labels (self-supervised learning, to be discussed later).
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[>=Stealth, box/.style={draw, minimum height=8mm, align=center}]
+  \node[box] (img) {image};
+  \node[draw, trapezium, trapezium angle=70, shape border rotate=270, minimum height=14mm, right=6mm of img] (bb) {backbone};
+  \node[box, right=6mm of bb] (fm) {feature\\map};
+  \node[box, right=6mm of fm] (head) {head};
+  \node[box, right=6mm of head] (out) {outputs};
+  \node[right=6mm of out] (loss) {loss};
+  \draw[->] (img) -- (bb); \draw[->] (bb) -- (fm); \draw[->] (fm) -- (head); \draw[->] (head) -- (out); \draw[->] (out) -- (loss);
+\end{tikzpicture}
+\caption{Backbone and head. For fine-tuning the pre-training head is replaced by a new one.}
+\end{figure}
+
+\paragraph{LoRA (Low-Rank Adaptation).} Insert a low-rank addition into every linear layer. For a frozen pre-trained weight $W_0 \in \mathbb{R}^{d \times k}$,
+\[
+h = W_0 x + \Delta W x = W_0 x + B A x, \qquad B \in \mathbb{R}^{d \times r}, \; A \in \mathbb{R}^{r \times k}, \; r \ll \min(d, k).
+\]
+Only $A$ and $B$ are trained: $r(d + k)$ parameters instead of $dk$. Initialization: $A \sim \mathcal{N}(0, \sigma^2)$, $B = 0$, so at the start $\Delta W = 0$ and the model coincides with the pre-trained one. LoRA is mostly used for transformers.
+
+\begin{thebibliography}{9}
+\bibitem{lenet} Y.~LeCun et al. Gradient-Based Learning Applied to Document Recognition. Proc.\ IEEE, 1998.
+\bibitem{imagenet} O.~Russakovsky et al. ImageNet Large Scale Visual Recognition Challenge. IJCV, 2015.
+\bibitem{alexnet} A.~Krizhevsky, I.~Sutskever, G.~Hinton. ImageNet Classification with Deep Convolutional Neural Networks. NeurIPS, 2012.
+\bibitem{vgg} K.~Simonyan, A.~Zisserman. Very Deep Convolutional Networks for Large-Scale Image Recognition. 2014.
+\bibitem{googlenet} C.~Szegedy et al. Going Deeper with Convolutions. 2014.
+\bibitem{resnet} K.~He et al. Deep Residual Learning for Image Recognition. 2015.
+\bibitem{landscape} H.~Li et al. Visualizing the Loss Landscape of Neural Nets. 2017.
+\bibitem{densenet} G.~Huang et al. Densely Connected Convolutional Networks. 2016.
+\bibitem{mobilenet} A.~Howard et al. MobileNets: Efficient Convolutional Neural Networks for Mobile Vision Applications. 2017.
+\bibitem{nasnet} B.~Zoph et al. Learning Transferable Architectures for Scalable Image Recognition. 2017.
+\bibitem{efficientnet} M.~Tan, Q.~Le. EfficientNet: Rethinking Model Scaling for Convolutional Neural Networks. 2019.
+\bibitem{convnext} Z.~Liu et al. A ConvNet for the 2020s. 2022.
+\bibitem{lora} E.~Hu et al. LoRA: Low-Rank Adaptation of Large Language Models. 2021.
+\end{thebibliography}
+
+\end{document}

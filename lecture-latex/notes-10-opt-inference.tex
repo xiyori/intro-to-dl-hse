@@ -1,0 +1,289 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,patterns}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator*{\argmax}{arg\,max}
+\DeclareMathOperator*{\argmin}{arg\,min}
+\DeclareMathOperator{\clip}{clip}
+\DeclareMathOperator{\round}{round}
+
+\newcommand{\bars}[2]{%
+\begin{tikzpicture}[x=0.7cm, y=1.6cm, baseline=0]
+  \draw (-0.2,0) -- (#1*0.9+0.2,0);
+  \foreach \v [count=\i] in {#2} {
+    \draw (\i*0.9-0.6,0) rectangle (\i*0.9-0.1,\v);
+    \ifdim \v pt > 0.09pt \node[above, font=\scriptsize] at (\i*0.9-0.35,\v) {\v}; \fi
+  }
+\end{tikzpicture}}
+
+\title{Deep Learning 1\\Lecture 10: Optimization for Inference}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\noindent This lecture covers what happens with a model after training:
+\begin{itemize}
+  \item calibration and uncertainty estimation: can we trust the probabilities the model outputs?
+  \item knowledge distillation, pruning, low-rank factorization and quantization: how to make the model smaller and faster without losing much quality.
+\end{itemize}
+
+\section{Calibration and uncertainty estimation}
+
+\subsection{Calibration}
+
+A classifier outputs probabilities
+\[
+p_i = \frac{\exp(x_i)}{\sum_{k=1}^{C} \exp(x_k)}, \qquad x \text{ -- logits}, \quad p \text{ -- probabilities}.
+\]
+The \emph{confidence} of the model on an object is the probability of the predicted class, $\max_i p_i$. We would like it to reflect how often the model is actually right: a model that predicts something with confidence $0.8$ should be correct in about $80\%$ of such cases. Such a model is called \emph{calibrated}.
+
+\begin{figure}[H]
+\centering
+\begin{tabular}{ccc}
+\bars{5}{0.2,0.6,0.1,0.05,0.05} & \bars{5}{0.2,0.15,0.2,0.1,0.35} & \bars{5}{0.005,0.003,0.98,0.007,0.005} \\[1mm]
+confident prediction & unconfident prediction & reality
+\end{tabular}
+\caption{Ideally the model is confident where it is right and unconfident where it may be wrong. In reality modern networks put almost all the mass on one class, e.g.\ $0.98$, even when they are wrong.}
+\end{figure}
+
+\paragraph{Calibration curve.} Split the test objects into bins by model confidence and, in every bin, compute the fraction of correct predictions. For a perfectly calibrated model the curve is the diagonal. For modern neural networks the curve lies below it: they are \emph{overconfident} (the reason is training with cross-entropy for a long time, which pushes the logits to grow, Lecture 2). In contrast, a simple logistic regression $\sigma(\langle x, w \rangle + b)$ trained with the logistic loss is usually well calibrated.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=6.5cm, height=6cm, axis lines=left, xmin=0, xmax=1.05, ymin=0, ymax=1.05,
+  xlabel={model confidence}, ylabel={fraction of correct predictions},
+  xtick={0,1}, ytick={0,1}, legend style={draw=none, font=\small, at={(0.03,0.97)}, anchor=north west}, legend cell align=left]
+  \addplot[black, thick, domain=0:1] {x};
+  \addlegendentry{ideal}
+  \addplot[black, dashed, thick, domain=0:1, samples=100] {x^4};
+  \addlegendentry{neural network}
+\end{axis}
+\end{tikzpicture}
+\caption{Calibration curve.}
+\end{figure}
+
+\subsection{Temperature scaling}
+
+Divide the logits by a temperature $\tau > 0$:
+\[
+p_i^\tau = \frac{\exp(x_i / \tau)}{\sum_{k=1}^{C} \exp(x_k / \tau)} .
+\]
+\begin{itemize}
+  \item $\tau \to 0$: $p \to \delta(\argmax x) = (0, \dots, 0, 1, 0, \dots, 0)$ with $1$ at position $\argmax_i x_i$;
+  \item $\tau \to \infty$: $p \to \mathcal{U}(\{1, \dots, C\})$, all probabilities tend to $\frac1C$;
+  \item $\tau = 1$: the usual softmax.
+\end{itemize}
+Since networks are overconfident, $\tau > 1$ is usually used in practice. Division by $\tau$ does not change the order of the logits, so the predicted class and the accuracy stay the same; only the confidence changes. The temperature is chosen by minimizing the NLL on a \emph{validation} set (the network is frozen, $\tau$ is the only parameter):
+\[
+\tau^* = \argmin_\tau \Bigl( -\sum_{n=1}^{N} \sum_{k=1}^{C} [y_n = k] \log p_{nk}^\tau \Bigr).
+\]
+
+\subsection{Deep ensembles}
+
+Train $R$ models of the same architecture from different random initializations and average their predictions:
+\[
+p_i^{\text{ens}} = \frac1R \sum_{r=1}^{R} p_i^r .
+\]
+Where the models agree, the ensemble is confident; where they disagree (each is confident, but in different classes), the average becomes flat, which correctly signals high uncertainty.
+
+\begin{figure}[H]
+\centering
+\begin{tabular}{cccc}
+\bars{4}{0.25,0.5,0.15,0.1} & \bars{4}{0.2,0.15,0.6,0.05} & \bars{4}{0.55,0.25,0.05,0.15} & \bars{4}{0.33,0.3,0.27,0.1} \\[1mm]
+model 1 & model 2 & model 3 & ensemble, $R = 3$
+\end{tabular}
+\end{figure}
+
+An ensemble also improves accuracy, but it costs $R$ times more at training and at inference. How large can $R$ be? For CNNs, adding models helps up to tens of models; for LLMs, even one model is expensive, so ensembles are almost never used.
+
+\paragraph{Cheaper ensembles.} Instead of training $R$ models from scratch, one can collect them along one training run: with a cyclic learning rate schedule, the model converges to a new minimum at the end of every cycle; the weights $m_1, m_2, m_3, \dots$ saved at these moments form an ensemble (snapshot ensembles).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=8cm, height=4cm, axis lines=left, xlabel={step}, ylabel={$lr$}, xtick=\empty, ytick=\empty, ymin=0, ymax=1.15, xmin=0, xmax=3.1]
+  \addplot[black, thick, domain=0:0.999, samples=60] {0.5*(1+cos(deg(pi*x)))};
+  \addplot[black, thick, domain=1:1.999, samples=60] {0.5*(1+cos(deg(pi*(x-1))))};
+  \addplot[black, thick, domain=2:2.999, samples=60] {0.5*(1+cos(deg(pi*(x-2))))};
+  \node[font=\small] at (axis cs:1,0.12) {$m_1$};
+  \node[font=\small] at (axis cs:2,0.12) {$m_2$};
+  \node[font=\small] at (axis cs:3,0.12) {$m_3$};
+\end{axis}
+\end{tikzpicture}
+\caption{Cyclic learning rate: a model is saved at the end of every cycle.}
+\end{figure}
+
+\section{Knowledge distillation}
+
+There are two models:
+\begin{itemize}
+  \item a \emph{teacher}: large, high quality, frozen;
+  \item a \emph{student}: small, it will be used at inference.
+\end{itemize}
+Let $p_{nk}^T$ and $p_{nk}^S$ be the probabilities of class $k$ for object $n$ given by the teacher and by the student (both computed with temperature $\tau$, see above). The student is trained with two losses:
+\begin{align*}
+\text{CE loss:} \quad & \mathcal{L}_{CE} = -\sum_{n=1}^{N} \sum_{k=1}^{C} [y_n = k] \log p_{nk}^S, \\
+\text{distillation loss:} \quad & \mathcal{L}_{D} = -\sum_{n=1}^{N} \sum_{k=1}^{C} p_{nk}^T \log p_{nk}^S, \\
+& \mathcal{L} = \alpha \mathcal{L}_D + (1 - \alpha) \mathcal{L}_{CE}, \qquad \alpha \in (0, 1).
+\end{align*}
+$\mathcal{L}_D$ is the cross-entropy between the teacher and student distributions (\emph{soft} distillation). The soft targets carry more information than one-hot labels: they tell the student which wrong classes are similar to the right one (``this 7 looks a bit like a 1''). A temperature $\tau > 1$ makes the teacher's distribution softer and exposes this information. In the \emph{hard} variant the student learns the teacher's predicted class:
+\[
+\mathcal{L}_D^{\text{hard}} = -\sum_{n=1}^{N} \sum_{k=1}^{C} \bigl[\argmax_j p_{nj}^T = k\bigr] \log p_{nk}^S .
+\]
+Typically distillation gives the student $+1$--$3\%$ accuracy compared to training on labels only.
+
+\begin{remark}
+With temperature $\tau$ the gradients of $\mathcal{L}_D$ scale as $1/\tau^2$, so in the original paper $\mathcal{L}_D$ is multiplied by $\tau^2$ to keep the two losses balanced.
+\end{remark}
+
+\section{Pruning}
+
+\subsection{Unstructured pruning}
+
+The weights of a trained network are concentrated around zero. Drop the $\alpha\%$ of weights with the lowest magnitude $|w|$, i.e.\ set them to zero.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=7cm, height=4.5cm, axis lines=middle, xmin=-1.1, xmax=1.2, ymin=0, ymax=1.2,
+  xlabel={weight}, ylabel={log count}, xtick={-1,0,1}, ytick=\empty,
+  xlabel style={anchor=north west}, ylabel style={anchor=south}]
+  \addplot[black, thick, domain=-1:1, samples=100] {exp(-12*x^2)};
+  \addplot[black, pattern=north east lines, draw=none, domain=-0.12:0.12, samples=30] {exp(-12*x^2)} \closedcycle;
+  \draw[black] (axis cs:-0.12,0) -- (axis cs:-0.12,0.84);
+  \draw[black] (axis cs:0.12,0) -- (axis cs:0.12,0.84);
+\end{axis}
+\end{tikzpicture}
+\caption{Weights inside the hatched region are set to zero.}
+\end{figure}
+
+A matrix with zeros is still stored as a dense matrix (\texttt{torch.save} will produce a file of the same size), and dense matrix multiplication is not faster. To gain anything, the weights must be stored in a sparse format and special hardware or kernels must be used.
+
+\subsection{Structured pruning}
+
+Drop whole neurons (rows of the weight matrix $W$ in $Wx + b$, or whole channels of a convolution). Then the layer simply becomes smaller, and the speed-up is real. The importance of neuron $i$ is measured by the $\ell_\alpha$-norm of its weights:
+\[
+p_i^\alpha = \sqrt[\alpha]{\sum_{j=1}^{d} |w_{ij}|^\alpha},
+\]
+and the neurons with the smallest norms are dropped. In practice one can drop about $50\%$ of neurons and lose only about $1\%$ of accuracy.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[neuron/.style={circle, draw, minimum size=5mm, inner sep=0pt}, x=2.2cm, y=0.8cm]
+  \foreach \i in {1,...,5} \node[neuron] (a\i) at (0,-\i) {};
+  \foreach \i in {1,...,5} \node[neuron] (b\i) at (1,-\i) {};
+  \foreach \i in {1,...,5} \foreach \j in {1,...,5} {
+    \ifnum\j=3 \draw[dashed, gray] (a\i) -- (b\j); \else \draw (a\i) -- (b\j); \fi
+  }
+  \node[neuron, fill=gray!40] at (1,-3) {};
+  \node[right=2mm] at (b3.east) {$i$, dropped together with all its weights};
+\end{tikzpicture}
+\end{figure}
+
+\subsection{Stages of pruning}
+
+Pruning too much at once hurts quality, so it is done iteratively:
+\begin{enumerate}
+  \item drop $\alpha\%$ of weights (or neurons);
+  \item fine-tune the pruned network to recover the quality;
+  \item repeat until the size of the weights reaches the target.
+\end{enumerate}
+
+\section{Low-rank factorization}
+
+Let $W \in \mathbb{R}^{d_1 \times d_2}$ be the weight matrix of a linear layer and $W = U \Sigma V^\top$ its singular value decomposition. Keep only the $s$ largest singular values:
+\[
+W \approx U_s \Sigma_s V_s^\top, \qquad U_s \in \mathbb{R}^{d_1 \times s}, \quad \Sigma_s \in \mathbb{R}^{s \times s}, \quad V_s \in \mathbb{R}^{d_2 \times s}.
+\]
+By the Eckart--Young theorem this is the best approximation of rank $s$ in the spectral and Frobenius norms. The layer is replaced by two smaller layers, $x \mapsto x U_s \Sigma_s$ and then $\cdot\, V_s^\top$, and the number of parameters drops from $d_1 d_2$ to $s(d_1 + d_2)$, which is much smaller for $s \ll \min(d_1, d_2)$. Usually the factorized network is fine-tuned afterwards.
+
+\section{Quantization}
+
+\subsection{Quantizing one weight}
+
+Training is done in \texttt{float32} (or in mixed precision, \texttt{float16}/\texttt{float32}), but at inference weights can be stored in low-bit integers: \texttt{int8}, or even \texttt{int4}, \texttt{int2}. Let $W \in \mathbb{R}^{d_1 \times d_2}$ and let $w$ be one scalar weight (\texttt{float32}). It is approximated as
+\[
+w \approx s_w\,(w^q - z_w),
+\]
+where
+\begin{itemize}
+  \item $s_w$ is the \emph{scale} parameter (\texttt{float32});
+  \item $z_w$ is the \emph{zero} parameter (\texttt{int8}): the integer that represents the real $0$;
+  \item $w^q$ is the quantized weight (\texttt{int8}).
+\end{itemize}
+Inverting the formula, $w^q = z_w + \frac{w}{s_w}$, which has to be rounded and clipped to the range of \texttt{int8}:
+\[
+w^q = \clip\Bigl( \round\Bigl(\frac{w}{s_w}\Bigr) + z_w,\; -128,\; 127 \Bigr).
+\]
+The parameters $s_w$, $z_w$ are shared by a whole tensor (or by a row, a channel).
+
+\paragraph{Choosing $s_w$ and $z_w$.} The real range of weights $[q_\alpha, q_{1-\alpha}]$, where $q_\alpha$ is the $\alpha$-quantile of the weights, is mapped linearly onto the integer range: $q_\alpha \mapsto -128$, $q_{1-\alpha} \mapsto 127$. Then
+\[
+s_w = \frac{q_{1-\alpha} - q_\alpha}{255}, \qquad z_w = -128 - \round\Bigl(\frac{q_\alpha}{s_w}\Bigr).
+\]
+Every interval of length $s_w$ is mapped to one integer, and the weights outside $[q_\alpha, q_{1-\alpha}]$ (the rare outliers in the tails) are clipped. Using quantiles instead of the minimum and maximum makes the grid finer for the bulk of the weights.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=8cm, height=4.5cm, axis lines=middle, xmin=-3.4, xmax=3.6, ymin=0, ymax=1.15,
+  xtick={-2.3,-0.3,2.3}, xticklabels={$q_\alpha$, $z_w$, $q_{1-\alpha}$}, ytick=\empty]
+  \addplot[black, thick, domain=-3.3:3.3, samples=100] {exp(-0.5*(x+0.3)^2)};
+  \pgfplotsinvokeforeach{-2.3,-1.9,...,2.3}{ \draw[gray] (axis cs:#1,0) -- (axis cs:#1,{exp(-0.5*(#1+0.3)^2)}); }
+  \draw[<->] (axis cs:1.3,0.62) -- node[above, font=\small]{$s_w$} (axis cs:1.7,0.62);
+\end{axis}
+\end{tikzpicture}
+\caption{Quantization grid: the interval $[q_\alpha, q_{1-\alpha}]$ is cut into $255$ steps of length $s_w$; the real $0$ falls on the integer $z_w$.}
+\end{figure}
+
+\paragraph{Gain.} \texttt{float32} $\to$ \texttt{int8} reduces the memory $32 / 8 = 4$ times; with \texttt{int4} (range $[-8, 7]$) it is $32 / 4 = 8$ times. Besides, integer arithmetic is faster.
+
+\subsection{Quantized matrix multiplication}
+
+Let $X \in \mathbb{R}^{B \times d_1}$, $Y \in \mathbb{R}^{B \times d_2}$, $W \in \mathbb{R}^{d_1 \times d_2}$ and
+\[
+Y = XW, \qquad Y_{ij} = \sum_{k=1}^{d_1} X_{ik} W_{kj} .
+\]
+All three tensors are quantized, each with its own parameters: $(s_x, z_x)$, $(s_y, z_y)$, $(s_w, z_w)$. Substituting $X_{ik} = s_x(X^q_{ik} - z_x)$ and $W_{kj} = s_w(W^q_{kj} - z_w)$:
+\begin{align*}
+Y_{ij} &= \sum_{k=1}^{d_1} s_x (X^q_{ik} - z_x) \cdot s_w (W^q_{kj} - z_w) \\
+&= s_x s_w \Bigl[ \sum_{k=1}^{d_1} X^q_{ik} W^q_{kj} - z_x \sum_{k=1}^{d_1} W^q_{kj} - z_w \sum_{k=1}^{d_1} X^q_{ik} + d_1 z_x z_w \Bigr]
+= s_y (Y^q_{ij} - z_y).
+\end{align*}
+Everything in the square brackets is computed in integers: the first term is an integer matrix multiplication, the second one depends only on the weights and is precomputed once, the third one is a row sum of the input. Hence
+\[
+Y^q_{ij} = z_y + \frac{s_x s_w}{s_y} \Bigl[ \dots \Bigr],
+\]
+rounded and clipped to \texttt{int8}: the only floating-point operation is multiplication by one scalar $\frac{s_x s_w}{s_y}$.
+
+\begin{thebibliography}{9}
+\bibitem{calib} C.~Guo, G.~Pleiss, Y.~Sun, K.~Weinberger. On Calibration of Modern Neural Networks. ICML, 2017.
+\bibitem{ens} B.~Lakshminarayanan, A.~Pritzel, C.~Blundell. Simple and Scalable Predictive Uncertainty Estimation using Deep Ensembles. NeurIPS, 2017.
+\bibitem{snapshot} G.~Huang et al. Snapshot Ensembles: Train 1, Get M for Free. ICLR, 2017.
+\bibitem{distill} G.~Hinton, O.~Vinyals, J.~Dean. Distilling the Knowledge in a Neural Network. 2015.
+\bibitem{prune} S.~Han, J.~Pool, J.~Tran, W.~Dally. Learning both Weights and Connections for Efficient Neural Networks. NeurIPS, 2015.
+\bibitem{quant} B.~Jacob et al. Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference. CVPR, 2018.
+\end{thebibliography}
+
+\end{document}

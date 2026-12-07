@@ -1,0 +1,583 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\softmax}{softmax}
+\DeclareMathOperator{\Attention}{Attention}
+\DeclareMathOperator{\MultiHead}{MultiHead}
+\DeclareMathOperator{\Concat}{Concat}
+\DeclareMathOperator{\head}{head}
+\DeclareMathOperator{\FFN}{FFN}
+\DeclareMathOperator{\LayerNorm}{LayerNorm}
+\DeclareMathOperator*{\argmax}{arg\,max}
+\newcommand{\tok}[1]{\ensuremath{\langle\mathrm{#1}\rangle}}
+
+\title{Deep Learning 1\\Lecture 9: Attention, Transformer}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Attention layers}
+
+\subsection{Previous architectures}
+
+Let the input be a sequence of $L$ token embeddings $x_1, \dots, x_L \in \mathbb{R}^d$. We want a layer that updates every embedding using the other tokens. The layers we know all have drawbacks:
+\begin{center}
+\begin{tabular}{p{4cm}p{4cm}p{5cm}}
+\toprule
+Fully-connected & Convolutional & Recurrent \\
+\midrule
+fixed window; a lot of weights & only local dependencies & slow training (autoregressive, steps cannot be parallelized); troubles with gradients \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Attention layer: idea}
+
+An attention layer is designed to fix all three problems:
+\begin{itemize}
+  \item it looks at all inputs, to learn global dependencies;
+  \item it shares weights between positions, to work with a window of variable length;
+  \item it does not use an autoregressive structure, so training is parallelizable.
+\end{itemize}
+We update the embedding of each token using all input tokens:
+\begin{enumerate}
+  \item find the tokens relevant to the current one (compute \emph{relevance scores});
+  \item compute the weighted combination of their embeddings, with weights given by the scores.
+\end{enumerate}
+For example, in ``The animal didn't cross the street because \emph{it} was too tired'', the new embedding of ``it'' should take most of its information from ``animal''.
+
+\subsection{Self-attention}
+
+To compute relevance scores we use two linear transformations of the input, \emph{queries} and \emph{keys}; to compute the final embeddings we use a third one, \emph{values}. With trainable matrices $W^Q, W^K \in \mathbb{R}^{d \times d_k}$, $W^V \in \mathbb{R}^{d \times d_v}$, for every token $i$
+\[
+q_i = x_i W^Q, \qquad k_i = x_i W^K, \qquad v_i = x_i W^V
+\]
+(here $x_i$ is a row vector). The query $q_i$ describes what token $i$ is looking for, the key $k_j$ describes what token $j$ offers, the value $v_j$ is what token $j$ passes on.
+
+\paragraph{Step by step.} For token $i$:
+\begin{enumerate}
+  \item compute relevance scores with query $i$ and all the keys, and normalize them with softmax:
+  \[
+  p_{ij} = \softmax_j\Bigl(\frac{q_i k_1^\top}{\sqrt{d_k}}, \dots, \frac{q_i k_L^\top}{\sqrt{d_k}}\Bigr), \qquad \sum_{j=1}^{L} p_{ij} = 1;
+  \]
+  \item compute the weighted combination of values: $z_i = \sum_{j=1}^{L} p_{ij}\, v_j$.
+\end{enumerate}
+
+\begin{example}
+Two tokens, ``Thinking'' and ``Machines'', $d_k = 64$, so $\sqrt{d_k} = 8$. For token 1:
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+ & $j = 1$ (Thinking) & $j = 2$ (Machines) \\
+\midrule
+score $q_1 k_j^\top$ & $112$ & $96$ \\
+divide by $\sqrt{d_k} = 8$ & $14$ & $12$ \\
+softmax & $\frac{e^{14}}{e^{14} + e^{12}} = \frac{1}{1 + e^{-2}} \approx 0.88$ & $\approx 0.12$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+So $z_1 = 0.88\, v_1 + 0.12\, v_2$: token 1 attends mostly to itself.
+\end{example}
+
+\paragraph{Matrix form.} Stack the embeddings into $X \in \mathbb{R}^{L \times d}$ (one row per token). Then
+\[
+Q = X W^Q, \quad K = X W^K, \quad V = X W^V,
+\]
+\[
+\Attention(Q, K, V) = \softmax\Bigl(\frac{Q K^\top}{\sqrt{d_k}}\Bigr) V \in \mathbb{R}^{L \times d_v},
+\]
+where softmax is applied to every row. This is called \emph{scaled dot-product attention}. The matrix
+\[
+A = \softmax\Bigl(\frac{Q K^\top}{\sqrt{d_k}}\Bigr) \in \mathbb{R}^{L \times L}
+\]
+is the \emph{attention matrix}: $A_{ij}$ is how much token $i$ attends to token $j$, every row sums to $1$.
+
+\paragraph{Why divide by $\sqrt{d_k}$.} Suppose the coordinates of $q$ and $k$ are independent with mean $0$ and variance $1$. Then
+\[
+\mathbb{E}\, q k^\top = \sum_{s=1}^{d_k} \mathbb{E} q_s\, \mathbb{E} k_s = 0, \qquad
+\mathrm{Var}\, q k^\top = \sum_{s=1}^{d_k} \mathbb{E} q_s^2\, \mathbb{E} k_s^2 = d_k .
+\]
+So the scores grow like $\sqrt{d_k}$. For large scores softmax becomes almost one-hot, it saturates and its gradients become tiny. After division by $\sqrt{d_k}$ the variance is $1$ for any $d_k$.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, box/.style={draw, minimum width=1.9cm, minimum height=6mm, font=\small}]
+  \node (q) at (0,0) {$Q$};
+  \node (k) at (1,0) {$K$};
+  \node (v) at (2.6,0) {$V$};
+  \node[box] (mm1) at (0.5,1) {MatMul};
+  \node[box] (sc) at (0.5,1.9) {Scale};
+  \node[box] (mk) at (0.5,2.8) {Mask (opt.)};
+  \node[box] (sm) at (0.5,3.7) {SoftMax};
+  \node[box] (mm2) at (1.5,4.7) {MatMul};
+  \draw[->] (q) -- (q|-mm1.south);
+  \draw[->] (k) -- (k|-mm1.south);
+  \draw[->] (mm1) -- (sc);
+  \draw[->] (sc) -- (mk);
+  \draw[->] (mk) -- (sm);
+  \draw[->] (sm) |- (mm2);
+  \draw[->] (v) |- (mm2);
+  \draw[->] (mm2) -- ++(0,0.8);
+\end{tikzpicture}
+\caption{Scaled dot-product attention.}
+\end{figure}
+
+\subsection{Other score functions}
+
+The scalar product is not the only way to compute relevance. Historically, attention was first used in RNN encoder-decoders, where the score is computed between the decoder state $s_t$ and the encoder state $h_i$:
+\begin{center}
+\renewcommand{\arraystretch}{1.3}
+\small
+\begin{tabular}{llp{4.6cm}}
+\toprule
+Name & Score function & Comment \\
+\midrule
+Content-based & $\mathrm{score}(s_t, h_i) = \cos(s_t, h_i)$ & Graves, 2014 \\
+Additive & $\mathrm{score}(s_t, h_i) = v_a^\top \tanh\bigl(W_a [s_t; h_i]\bigr)$ & Bahdanau, 2015 \\
+Location-based & $\alpha_{t, i} = \softmax(W_a s_t)$ & depends only on the target position; Luong, 2015 \\
+General & $\mathrm{score}(s_t, h_i) = s_t^\top W_a h_i$ & $W_a$ is trainable; Luong, 2015 \\
+Dot-product & $\mathrm{score}(s_t, h_i) = s_t^\top h_i$ & Luong, 2015 \\
+Scaled dot-product & $\mathrm{score}(s_t, h_i) = s_t^\top h_i / \sqrt{n}$ & $n$ is the dimension of $h_i$; Vaswani, 2017 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Complexity}
+
+Let $n$ be the sequence length, $d$ the representation dimension, $k$ the kernel size of convolutions and $r$ the size of the neighbourhood in restricted self-attention.
+\begin{center}
+\small
+\begin{tabular}{lccc}
+\toprule
+Layer type & Complexity per layer & Sequential operations & Maximum path length \\
+\midrule
+Self-attention & $O(n^2 \cdot d)$ & $O(1)$ & $O(1)$ \\
+Recurrent & $O(n \cdot d^2)$ & $O(n)$ & $O(n)$ \\
+Convolutional & $O(k \cdot n \cdot d^2)$ & $O(1)$ & $O(\log_k n)$ \\
+Self-attention (restricted) & $O(r \cdot n \cdot d)$ & $O(1)$ & $O(n / r)$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Self-attention computes $QK^\top$, an $n \times n$ matrix of scalar products of length $d$, hence $O(n^2 d)$; an RNN does $n$ sequential multiplications of a $d$-vector by a $d \times d$ matrix, hence $O(n d^2)$ and $O(n)$ sequential steps. \emph{Maximum path length} is the number of layers a signal has to pass between two distant positions: in self-attention any two tokens interact directly. The price is quadratic complexity in the sequence length. Restricted self-attention lets each token attend only to $r$ neighbours, at the cost of losing global context.
+
+\subsection{Multi-head attention}
+
+One attention layer learns one type of relevance, but language has many types of dependencies at once (syntactic, semantic, coreference, \dots). So we use several attention heads in parallel, each learning its own type of relevance:
+\[
+\head_i = \Attention\bigl(Q W_i^Q, K W_i^K, V W_i^V\bigr), \quad i = 1, \dots, h,
+\]
+\[
+\MultiHead(Q, K, V) = \Concat(\head_1, \dots, \head_h)\, W^O .
+\]
+In self-attention $Q = K = V = X$. Trainable parameters:
+\[
+W_i^Q \in \mathbb{R}^{d_{\text{model}} \times d_k}, \quad
+W_i^K \in \mathbb{R}^{d_{\text{model}} \times d_k}, \quad
+W_i^V \in \mathbb{R}^{d_{\text{model}} \times d_v}, \quad
+W^O \in \mathbb{R}^{h d_v \times d_{\text{model}}},
+\]
+\[
+d_k = d_v = d_{\text{model}} / h .
+\]
+Each head works in a space of dimension $d_{\text{model}}/h$, so the total cost is the same as for one head of full dimension, and the output has dimension $d_{\text{model}}$ again. Different heads indeed learn different attention patterns: some attend to the previous token, some to the same word, some to syntactically related words.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, box/.style={draw, minimum width=1.2cm, minimum height=6mm, font=\small}]
+  \node (v) at (0,0) {$V$};
+  \node (k) at (1.6,0) {$K$};
+  \node (q) at (3.2,0) {$Q$};
+  \node[box] (lv) at (0,1) {Linear};
+  \node[box] (lk) at (1.6,1) {Linear};
+  \node[box] (lq) at (3.2,1) {Linear};
+  \node[draw, dashed, minimum width=4.6cm, minimum height=8mm] (back) at (1.8,2.5) {};
+  \node[draw, fill=white, minimum width=4.6cm, minimum height=8mm, font=\small, align=center] (sdpa) at (1.6,2.3) {Scaled dot-product attention};
+  \node[right] at (back.east) {$h$};
+  \node[box] (cat) at (1.6,3.5) {Concat};
+  \node[box] (lo) at (1.6,4.5) {Linear};
+  \draw[->] (v) -- (lv);
+  \draw[->] (k) -- (lk);
+  \draw[->] (q) -- (lq);
+  \draw[->] (lv) -- (lv|-sdpa.south);
+  \draw[->] (lk) -- (lk|-sdpa.south);
+  \draw[->] (lq) -- (lq|-sdpa.south);
+  \draw[->] (sdpa) -- (cat);
+  \draw[->] (cat) -- (lo);
+  \draw[->] (lo) -- ++(0,0.8);
+\end{tikzpicture}
+\caption{Multi-head attention: $h$ heads in parallel, each with its own projections.}
+\end{figure}
+
+\section{Transformer model}
+
+\subsection{Overview}
+
+The Transformer was proposed for neural machine translation, a seq2seq task.
+\begin{itemize}
+  \item Encoder-decoder architecture: $N$ encoder blocks and $N$ decoder blocks.
+  \item 3 types of attention operations:
+  \begin{itemize}
+    \item encoder-encoder (self-attention);
+    \item decoder-decoder (masked self-attention);
+    \item encoder-decoder.
+  \end{itemize}
+  \item Other operations are position-wise (applied to every token separately): feed-forward layers, residual connections, layer normalization.
+  \item Positional encoding.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, box/.style={draw, minimum width=2.9cm, minimum height=6mm, font=\small, align=center}]
+  % encoder
+  \node[box] (eemb) at (0,0) {Input embedding};
+  \node[draw, circle, inner sep=1pt, font=\small] (epe) at (0,1) {$+$};
+  \node[left=2mm of epe, font=\small, align=right] {positional\\encoding};
+  \node[box] (emha) at (0,2.1) {Multi-head attention};
+  \node[box] (ean1) at (0,2.9) {Add \& Norm};
+  \node[box] (eff) at (0,3.9) {Feed forward};
+  \node[box] (ean2) at (0,4.7) {Add \& Norm};
+  \node[draw, dashed, fit=(emha)(ean2), inner sep=6pt, label=left:{$N \times$}] (encbox) {};
+  \node[font=\small] at (0,-0.8) {inputs};
+  \draw[->] (0,-0.55) -- (eemb);
+  \draw[->] (eemb) -- (epe);
+  \draw[->] (epe) -- (emha);
+  \draw[->] (emha) -- (ean1);
+  \draw[->] (ean1) -- (eff);
+  \draw[->] (eff) -- (ean2);
+  % decoder
+  \node[box] (demb) at (5,0) {Output embedding};
+  \node[draw, circle, inner sep=1pt, font=\small] (dpe) at (5,1) {$+$};
+  \node[box] (dmha) at (5,2.1) {Masked multi-head\\attention};
+  \node[box] (dan1) at (5,3.0) {Add \& Norm};
+  \node[box] (dca) at (5,4.0) {Multi-head attention};
+  \node[box] (dan2) at (5,4.8) {Add \& Norm};
+  \node[box] (dff) at (5,5.8) {Feed forward};
+  \node[box] (dan3) at (5,6.6) {Add \& Norm};
+  \node[draw, dashed, fit=(dmha)(dan3), inner sep=6pt, label=right:{$\times N$}] (decbox) {};
+  \node[box] (lin) at (5,7.8) {Linear};
+  \node[box] (sm) at (5,8.6) {Softmax};
+  \node[font=\small] at (5,9.4) {output probabilities};
+  \node[font=\small, align=center] at (5,-0.9) {outputs (shifted right)};
+  \draw[->] (5,-0.55) -- (demb);
+  \draw[->] (demb) -- (dpe);
+  \draw[->] (dpe) -- (dmha);
+  \draw[->] (dmha) -- (dan1);
+  \draw[->] (dan1) -- (dca);
+  \draw[->] (dca) -- (dan2);
+  \draw[->] (dan2) -- (dff);
+  \draw[->] (dff) -- (dan3);
+  \draw[->] (dan3) -- (lin);
+  \draw[->] (lin) -- (sm);
+  \draw[->] (sm) -- (5,9.15);
+  % encoder output to decoder cross attention
+  \draw[->] (ean2.north) -- (0,6.0) -- node[above, font=\small]{$K, V$} (3.0,6.0) -- (3.0,4.0) -- (dca.west);
+\end{tikzpicture}
+\caption{The Transformer. Residual connections around every sub-layer are hidden inside ``Add \& Norm''.}
+\end{figure}
+
+The encoder reads the whole source sentence (``je suis \'etudiant'') and produces a contextual embedding of every token. The decoder generates the translation (``I am a student'') token by token: at every decoding step it gets all previously generated tokens and the encoder outputs, and predicts the next token, until $\tok{END}$ is produced.
+
+\subsection{Three types of attention}
+
+\paragraph{Encoder-encoder attention.} The one we have discussed above: multi-head, scaled dot-product, self-attention ($Q$, $K$, $V$ are computed from the same input matrix $X$). It updates the embeddings of tokens of the input sequence; every token sees every token.
+
+\paragraph{Decoder-decoder attention.} The decoder generates tokens left to right, so at training time a token must not look at future tokens (otherwise it would see the answer). This is done by masking the attention matrix before softmax:
+\[
+W'_{ij} \leftarrow -\infty \quad \text{if } j > i, \qquad W = \softmax(W'),
+\]
+so $W_{ij} = 0$ for $j > i$ and every token attends only to the previous words of the generated output sequence. Thanks to the mask, during training all positions are computed in parallel in one pass.
+\[
+W' = \begin{pmatrix}
+w_{11} & -\infty & -\infty & -\infty \\
+w_{21} & w_{22} & -\infty & -\infty \\
+w_{31} & w_{32} & w_{33} & -\infty \\
+w_{41} & w_{42} & w_{43} & w_{44}
+\end{pmatrix}
+\;\xrightarrow{\ \softmax\ }\;
+\begin{pmatrix}
+1 & 0 & 0 & 0 \\
+* & * & 0 & 0 \\
+* & * & * & 0 \\
+* & * & * & *
+\end{pmatrix}.
+\]
+
+\paragraph{Encoder-decoder attention.} This is not self-attention:
+\begin{itemize}
+  \item $Q$ comes from the decoder, $Q \in \mathbb{R}^{L_D \times d}$;
+  \item $K, V$ come from the encoder, $K, V \in \mathbb{R}^{L_E \times d}$,
+\end{itemize}
+where $L_D$, $L_E$ are the lengths of the decoder and encoder sequences. The attention matrix is $L_D \times L_E$. Every output token attends to the tokens of the input sequence that are relevant for generating the next output token. For translation, this matrix is close to an alignment between the words of the two languages.
+
+\paragraph{Encoder-decoder attention in RNNs.} The same idea first appeared in RNN seq2seq models. Without attention, the whole input sentence has to be compressed into the last encoder state, which is a bottleneck for long sentences. With attention, at every step $t$ the decoder computes weights $\alpha_{t,i} = \softmax_i \mathrm{score}(s_t, h_i)$ over all encoder states $h_1, \dots, h_T$ and uses the context vector $c_t = \sum_i \alpha_{t,i} h_i$ as an additional input.
+
+\subsection{Position-wise operations}
+
+All other operations are applied to each token independently.
+\begin{itemize}
+  \item \textbf{Feed-forward layers:} a two-layer MLP applied to every token,
+  \[
+  \FFN(x) = \max(0, x W_1 + b_1)\, W_2 + b_2
+  \]
+  (modern models use GELU instead of ReLU).
+  \item \textbf{Residual connections} (Lecture 5) around every sub-layer.
+  \item \textbf{Layer normalization:} the output of a sub-layer is $\LayerNorm(x + \mathrm{Sublayer}(x))$. Unlike BatchNorm (Lecture 2), which normalizes every feature over the batch, LayerNorm normalizes every token over its $d$ features:
+  \[
+  \LayerNorm(x) = \frac{x - \mu}{\sqrt{\sigma^2 + \varepsilon}} \odot w + b, \qquad
+  \mu = \frac1d \sum_{s=1}^{d} x_s, \quad \sigma^2 = \frac1d \sum_{s=1}^{d} (x_s - \mu)^2 .
+  \]
+  It does not depend on the batch and on the other tokens, so it works the same way at training and inference and for sequences of any length.
+\end{itemize}
+
+\subsection{Positional encoding}
+
+Attention and position-wise feed-forward layers look at the input sequence as a bag of tokens: if the input tokens are permuted, the outputs are permuted in the same way (``cat ate mouse'' and ``mouse ate cat'' give the same set of vectors). So we need to encode positional information into the input embeddings. A vector $PE_{\text{pos}} \in \mathbb{R}^{d_{\text{model}}}$ is added to the embedding of the token at position $\text{pos}$.
+
+Variant from the initial paper ($i$ is the index of a pair of coordinates):
+\[
+PE_{(\text{pos}, 2i)} = \sin\bigl(\text{pos} / 10000^{2i / d_{\text{model}}}\bigr), \qquad
+PE_{(\text{pos}, 2i+1)} = \cos\bigl(\text{pos} / 10000^{2i / d_{\text{model}}}\bigr).
+\]
+Every pair of coordinates is a sinusoid with its own frequency, from wavelength $2\pi$ to $10000 \cdot 2\pi$. Every position gets a unique vector, and for a fixed shift $k$ the encoding $PE_{\text{pos} + k}$ is a linear function (a rotation in every pair of coordinates) of $PE_{\text{pos}}$, which makes relative positions easy to use. Another common variant is \textbf{trainable vectors}: a separate learned embedding for every position.
+
+\subsection{Transformer size}
+
+The size of a Transformer is defined by:
+\begin{itemize}
+  \item the number of layers (blocks) in the encoder and decoder;
+  \item the hidden dimensionality $d_{\text{model}}$;
+  \item the number of heads;
+  \item the dimensionality of inner feed-forward layers (usually $4 \times$ hidden dimensionality).
+\end{itemize}
+Standard model: $6 + 6$ layers, $d_{\text{model}} = 512$, $8$ heads, $65$M parameters.
+
+\subsection{Training details}
+
+\begin{itemize}
+  \item \textbf{Loss:} the standard NLL (cross-entropy), lower is better:
+  \[
+  NLL(y_{1:M}) = -\sum_{t=1}^{M} \log p(y_t \mid y_{<t}).
+  \]
+  Instead, \emph{perplexity} is usually reported, also lower is better:
+  \[
+  \mathrm{Perplexity}(y_{1:M}) = 2^{\frac{1}{M} NLL(y_{1:M})}
+  \]
+  (with $\log_2$ in $NLL$; with the natural logarithm the base is $e$). Perplexity is the ``effective number of choices'' per token: a model that is uniformly uncertain between $K$ tokens at every step has perplexity $K$.
+  \item \textbf{Teacher forcing} for the decoder: at training time the decoder gets the true previous tokens.
+  \item \textbf{Adam} optimizer.
+  \item \textbf{Learning rate schedule with warm-up:}
+  \[
+  lr = d_{\text{model}}^{-0.5} \cdot \min\bigl(\text{step}^{-0.5},\; \text{step} \cdot \text{warmup}^{-1.5}\bigr).
+  \]
+  For $\text{step} < \text{warmup}$ the second term is smaller, and the learning rate grows linearly; after that it decays as $\text{step}^{-1/2}$. The maximum is at $\text{step} = \text{warmup}$ ($4000$ in the paper).
+  \item \textbf{Label smoothing} (Lecture 2): $y_{ls} = (1 - \alpha)\, y_{\text{hot}} + \alpha / K$.
+  \item \textbf{Residual dropout:} dropout is applied to the output of each sub-layer (before Add \& Norm) and to the sums of the embeddings and the positional encodings.
+  \item \textbf{BPE / WordPiece} tokenization (Lecture 7), with shared embeddings for input and output.
+  \item \textbf{Model averaging:} average the last $k$ checkpoints (as in SWA, Lecture 3).
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=9cm, height=5cm, axis lines=left, xlabel={step}, ylabel={$lr$},
+  xmin=0, xmax=20000, ymin=0, scaled ticks=false, xtick={0,4000,8000,16000}, ytick=\empty,
+  legend style={draw=none, fill=none, font=\small, at={(0.98,0.03)}, anchor=south east}, legend cell align=left]
+  \addplot[black, thick, domain=1:20000, samples=200] {512^(-0.5)*min(x^(-0.5), x*4000^(-1.5))};
+  \addlegendentry{$d_{\text{model}} = 512$, warmup $= 4000$}
+  \addplot[black, dashed, domain=1:20000, samples=200] {512^(-0.5)*min(x^(-0.5), x*8000^(-1.5))};
+  \addlegendentry{$d_{\text{model}} = 512$, warmup $= 8000$}
+\end{axis}
+\end{tikzpicture}
+\caption{Learning rate schedule of the Transformer.}
+\end{figure}
+
+\section{Inference and metrics for sequence generation}
+
+\subsection{Greedy search}
+
+How to find the most probable output sequence $y_1, \dots, y_T$ given the input $C$? Exhaustive search is impossible: for a vocabulary of $50\,000$ tokens there are $50\,000^{20}$ sequences of length $20$. \textbf{Greedy search} takes the most probable token at every step:
+\[
+y_t = \argmax_{y \in \mathcal{Y}} P(y \mid y_1, \dots, y_{t-1}, C).
+\]
+A locally optimal choice does not guarantee the most probable sequence.
+
+\begin{example}
+Vocabulary $\{A, B, C, \tok{eos}\}$. Columns are the conditional distributions at each step; they depend on the tokens chosen before, so the two tables differ from step $3$ on.
+\begin{center}
+\begin{tabular}{ccccc}
+\toprule
+\multicolumn{5}{c}{Greedy search} \\
+step & 1 & 2 & 3 & 4 \\
+\midrule
+A & \textbf{0.5} & 0.1 & 0.2 & 0.0 \\
+B & 0.2 & \textbf{0.4} & 0.2 & 0.2 \\
+C & 0.2 & 0.3 & \textbf{0.4} & 0.2 \\
+\tok{eos} & 0.1 & 0.2 & 0.2 & \textbf{0.6} \\
+\bottomrule
+\end{tabular}
+\qquad
+\begin{tabular}{ccccc}
+\toprule
+\multicolumn{5}{c}{Better output sequence} \\
+step & 1 & 2 & 3 & 4 \\
+\midrule
+A & \textbf{0.5} & 0.1 & 0.1 & 0.1 \\
+B & 0.2 & 0.4 & \textbf{0.6} & 0.2 \\
+C & 0.2 & \textbf{0.3} & 0.2 & 0.1 \\
+\tok{eos} & 0.1 & 0.2 & 0.1 & \textbf{0.6} \\
+\bottomrule
+\end{tabular}
+\end{center}
+Greedy search gives ``A B C \tok{eos}'' with $P = 0.5 \cdot 0.4 \cdot 0.4 \cdot 0.6 = 0.048$. Choosing C instead of B at step 2 changes the distribution at step 3, and ``A C B \tok{eos}'' has $P = 0.5 \cdot 0.3 \cdot 0.6 \cdot 0.6 = 0.054 > 0.048$.
+\end{example}
+
+\subsection{Beam search}
+
+\begin{itemize}
+  \item At each step keep the $k$ best partial sequences (the \emph{beam}, $k \approx 5$): extend each of them by every token and keep the $k$ most probable extensions out of $k \cdot |\mathcal{Y}|$.
+  \item Stop when $k$ candidates ending with $\tok{END}$ have been generated.
+  \item Choose the best one with a length-normalized score:
+  \[
+  \frac{1}{L^\alpha} \log P(y_1, \dots, y_L \mid C), \qquad \alpha = 0.75 .
+  \]
+  Without the length penalty $\frac{1}{L^\alpha}$ short sequences always win, since every new factor $P \le 1$ decreases the probability.
+\end{itemize}
+Greedy search is beam search with $k = 1$.
+
+\subsection{BLEU}
+
+BLEU compares the model output (hypothesis) with a reference translation based on the $n$-gram overlap.
+
+\paragraph{$n$-gram precision} ($n = 1, \dots, 4$):
+\[
+p_n = \frac{\sum_{n\text{-gram} \in \text{hyp}} \mathrm{count}_{\text{clip}}(n\text{-gram})}{\sum_{n\text{-gram} \in \text{hyp}} \mathrm{count}(n\text{-gram})}, \qquad
+\mathrm{count}_{\text{clip}} = \min(\mathrm{count}, \text{max\_ref\_count}),
+\]
+where $\text{max\_ref\_count}$ is the number of occurrences of the $n$-gram in the reference. Clipping prevents cheating by repeating a correct word.
+
+\begin{example}
+Reference: ``the cat is on the mat''. Hypothesis: ``the the the the the the the''. The unigram ``the'' occurs $7$ times in the hypothesis and $2$ times in the reference, so without clipping $p_1 = 7/7 = 1$, and with clipping $p_1 = \min(7, 2) / 7 = 2/7$.
+\end{example}
+
+\paragraph{Brevity penalty.} Precision does not punish too short outputs (a single correct word has $p_1 = 1$), so
+\[
+BP = \begin{cases} e^{\,1 - |\text{ref}| / |\text{hyp}|}, & |\text{ref}| > |\text{hyp}|, \\ 1, & \text{otherwise}. \end{cases}
+\]
+
+\paragraph{Result} (higher is better):
+\[
+BLEU = BP \cdot \exp\Bigl[\frac1N \sum_{n=1}^{N} \log p_n\Bigr],
+\]
+or equivalently
+\[
+\log BLEU = \min\Bigl(1 - \frac{|\text{ref}|}{|\text{hyp}|}, 0\Bigr) + \frac1N \sum_{n=1}^{N} \log p_n ,
+\]
+i.e.\ the geometric mean of $p_1, \dots, p_N$ ($N = 4$) multiplied by the brevity penalty.
+
+\subsection{Results}
+
+On WMT 2014 the Transformer outperformed previous state-of-the-art models, including ensembles, at a fraction of the training cost:
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+Model & BLEU EN-DE & BLEU EN-FR & Training cost (FLOPs), EN-DE \\
+\midrule
+GNMT + RL & 24.6 & 39.92 & $2.3 \cdot 10^{19}$ \\
+ConvS2S & 25.16 & 40.46 & $9.6 \cdot 10^{18}$ \\
+ConvS2S Ensemble & 26.36 & 41.29 & $7.7 \cdot 10^{19}$ \\
+Transformer (base) & 27.3 & 38.1 & $3.3 \cdot 10^{18}$ \\
+Transformer (big) & 28.4 & 41.0 & $2.3 \cdot 10^{19}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{What else?} Later work extends the Transformer in several directions: a larger receptive field and memory, efficiency with respect to the sequence length (the $O(n^2)$ attention), and other tasks: other NLP problems, computer vision, speech, graphs.
+
+\section{Contextualized word embeddings}
+
+\subsection{Embeddings in NLP}
+
+The general scheme:
+\begin{enumerate}
+  \item pre-training of token embeddings, unsupervised (as a language model) or supervised on a task with a lot of data;
+  \item incorporating the embeddings into a model for the target task;
+  \item training the target task model:
+  \begin{itemize}
+    \item \emph{feature-based}: embeddings are frozen and used as additional features;
+    \item \emph{fine-tuning}: the embeddings (the whole pre-trained network) are trained further.
+  \end{itemize}
+\end{enumerate}
+Important for fine-tuning: there must be enough data for the target task, and the architecture must be applicable both to language modelling and to the target task.
+
+\paragraph{Individual vs contextualized embeddings.} Word2Vec, GloVe, FastText (Lecture 7) give an \emph{individual} embedding: one vector per word, independent of the context. But the meaning of a word depends on the context (``bank'' of a river vs ``bank'' as a company). \emph{Contextualized} embeddings (CoVe, ELMo, BERT, GPT, \dots) are produced by a deep network that reads the whole sentence, so the same word gets different vectors in different sentences. Architectures differ:
+\begin{itemize}
+  \item BERT uses a bidirectional Transformer (every token sees the left and right context);
+  \item OpenAI GPT uses a left-to-right Transformer (masked self-attention);
+  \item ELMo concatenates independently trained left-to-right and right-to-left LSTMs.
+\end{itemize}
+BERT and GPT are fine-tuning approaches, ELMo is mostly a feature-based approach.
+
+\subsection{ELMo}
+
+\paragraph{Pre-training.} ELMo uses two multi-layer LSTMs: a forward language model, which predicts the next token from the left context, and a backward one, which predicts the previous token from the right context. The parameters of the token embeddings $\Theta_x$ and of the softmax layer $\Theta_s$ are shared between them. For a sequence $t_1, \dots, t_N$ the log-likelihood of both directions is maximized:
+\[
+\sum_{k=1}^{N} \Bigl( \log p\bigl(t_k \mid t_1, \dots, t_{k-1};\, \Theta_x, \overrightarrow{\Theta}_{LSTM}, \Theta_s\bigr)
++ \log p\bigl(t_k \mid t_{k+1}, \dots, t_N;\, \Theta_x, \overleftarrow{\Theta}_{LSTM}, \Theta_s\bigr) \Bigr).
+\]
+
+\paragraph{Embeddings.} For token $k$ and every layer $j = 0, \dots, J$ ($j = 0$ is the token embedding) take $h_{k,j} = \bigl[\overrightarrow{h}_{k,j}; \overleftarrow{h}_{k,j}\bigr]$, the concatenation of the forward and backward hidden states. The ELMo embedding is their weighted sum, with weights learned for the target task:
+\[
+\mathrm{ELMo}_k = \gamma \sum_{j=0}^{J} s_j\, h_{k,j}, \qquad s = \softmax(w), \; w \in \mathbb{R}^{J+1},\; \gamma \in \mathbb{R}.
+\]
+\begin{enumerate}
+  \item concatenate hidden layers;
+  \item multiply each vector by a weight based on the task;
+  \item sum the (now weighted) vectors.
+\end{enumerate}
+Lower layers capture more syntax, upper layers more semantics, and each task chooses its own mixture.
+
+\paragraph{Pros:}
+\begin{itemize}
+  \item new state of the art at the time on many tasks;
+  \item uses both left and right context.
+\end{itemize}
+\paragraph{Cons:}
+\begin{itemize}
+  \item it is an RNN: slow, sequential;
+  \item left and right contexts act almost independently: the two directions are trained separately and only concatenated;
+  \item mostly feature-based.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{transformer} A.~Vaswani et al. Attention Is All You Need. NeurIPS, 2017.
+\bibitem{bahdanau} D.~Bahdanau, K.~Cho, Y.~Bengio. Neural Machine Translation by Jointly Learning to Align and Translate. ICLR, 2015.
+\bibitem{luong} M.-T.~Luong, H.~Pham, C.~Manning. Effective Approaches to Attention-based Neural Machine Translation. EMNLP, 2015.
+\bibitem{layernorm} J.~Ba, J.~Kiros, G.~Hinton. Layer Normalization. 2016.
+\bibitem{bleu} K.~Papineni et al. BLEU: a Method for Automatic Evaluation of Machine Translation. ACL, 2002.
+\bibitem{elmo} M.~Peters et al. Deep Contextualized Word Representations. NAACL, 2018.
+\bibitem{illustrated} J.~Alammar. The Illustrated Transformer. \url{https://jalammar.github.io/illustrated-transformer/}
+\end{thebibliography}
+
+\end{document}

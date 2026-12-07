@@ -1,0 +1,437 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,decorations.pathreplacing}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\softmax}{softmax}
+\newcommand{\tok}[1]{\ensuremath{\langle\mathrm{#1}\rangle}}
+
+\title{Deep Learning 1\\Lecture 8: Recurrent Neural Networks}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Recurrent neural network}
+
+\subsection{Definition}
+
+Let $x_1, \dots, x_T$, $x_t \in \mathbb{R}^d$, be a sequence of embeddings (Lecture 7). A recurrent neural network (RNN) reads it one element at a time and keeps a \emph{hidden state} $h_t \in \mathbb{R}^{m}$, which summarizes everything it has seen so far:
+\[
+h_0 = 0, \qquad h_t = f\bigl(W h_{t-1} + V x_t + b\bigr), \quad t = 1, \dots, T,
+\]
+where $W \in \mathbb{R}^{m \times m}$, $V \in \mathbb{R}^{m \times d}$, $b \in \mathbb{R}^m$ are trainable parameters and $f$ is a non-linearity (usually $\tanh$). The same parameters are used at every step, so the network works with sequences of any length. Equivalently, one linear layer is applied to the concatenation of the input and the previous state:
+\[
+W h_{t-1} + V x_t = \begin{pmatrix} V & W \end{pmatrix} \begin{pmatrix} x_t \\ h_{t-1} \end{pmatrix}.
+\]
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, node distance=6mm,
+  cell/.style={draw, minimum width=3.6cm, minimum height=8mm}]
+  \node[cell] (c1) {$f(W h_0 + V x_1 + b)$};
+  \node[cell, right=8mm of c1] (c2) {$f(W h_1 + V x_2 + b)$};
+  \node[cell, right=8mm of c2] (c3) {$f(W h_2 + V x_3 + b)$};
+  \node[left=6mm of c1] (h0) {$h_0 = 0$};
+  \foreach \i in {1,2,3} {
+    \node[below=of c\i] (x\i) {$x_\i$};
+    \node[above=of c\i] (h\i) {$h_\i$};
+    \draw[->] (x\i) -- (c\i);
+    \draw[->] (c\i) -- (h\i);
+  }
+  \draw[->] (h0) -- (c1);
+  \draw[->] (h1.east) to[out=0, in=150] (c2.north west);
+  \draw[->] (h2.east) to[out=0, in=150] (c3.north west);
+  \node[right=6mm of c3] {$\cdots$};
+\end{tikzpicture}
+\caption{An RNN unrolled in time. All cells share the parameters $W, V, b$.}
+\end{figure}
+
+\subsection{Loss}
+
+Suppose the network has to give an output at every step: $y_t = U h_t$ (e.g.\ logits for the next token), with loss $\mathcal{L}_t = \mathcal{L}_t(y_t)$ at step $t$. The total loss is
+\[
+\mathcal{L} = \frac{1}{T} \sum_{t=1}^{T} \mathcal{L}_t .
+\]
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, x=2.4cm, y=1.1cm]
+  \node (hm) at (-0.1,0) {$h_{t-2}$};
+  \foreach \i/\s in {1/{t-1}, 2/{t}, 3/{t+1}} {
+    \node (h\i) at (\i,0) {$h_{\s}$};
+    \node (x\i) at (\i,-1.3) {$x_{\s}$};
+    \node (y\i) at (\i,1.3) {$y_{\s}$};
+    \node (l\i) at (\i,2.4) {$\mathcal{L}_{\s}$};
+    \draw[->] (x\i) -- node[right]{\small $V$} (h\i);
+    \draw[->] (h\i) -- node[right]{\small $U$} (y\i);
+    \draw[->] (y\i) -- (l\i);
+  }
+  \node (L) at (2,3.5) {$\mathcal{L}$};
+  \draw[->] (hm) -- node[above]{\small $W$} (h1);
+  \draw[->] (h1) -- node[above]{\small $W$} (h2);
+  \draw[->] (h2) -- node[above]{\small $W$} (h3);
+  \draw[->] (l1) -- (L);
+  \draw[->] (l2) -- (L);
+  \draw[->] (l3) -- (L);
+\end{tikzpicture}
+\caption{Computational graph of an RNN with an output at every step.}
+\end{figure}
+
+\section{Backpropagation through time}
+
+\subsection{Gradient with respect to $U$}
+
+$U$ enters $\mathcal{L}_t$ only through $y_t$:
+\[
+\frac{d\mathcal{L}}{dU} = \frac{1}{T} \sum_{t=1}^{T} \frac{d\mathcal{L}_t}{dU} = \frac{1}{T} \sum_{t=1}^{T} \frac{\partial \mathcal{L}_t}{\partial y_t} \frac{\partial y_t}{\partial U}.
+\]
+
+\subsection{Gradient with respect to $W$}
+
+$W$ enters $\mathcal{L}_t$ through $h_t$, but $h_t$ depends on $W$ in two ways: directly, and through $h_{t-1}$, which also depends on $W$. Below $\frac{\partial h_t}{\partial W}$ denotes the \emph{direct} (partial) derivative, with $h_{t-1}$ treated as a constant, and $\frac{d h_t}{dW}$ the full one. Then
+\[
+\frac{d\mathcal{L}}{dW} = \frac{1}{T} \sum_{t=1}^{T} \frac{d\mathcal{L}_t}{dW} = \frac{1}{T} \sum_{t=1}^{T} \frac{\partial \mathcal{L}_t}{\partial y_t} \frac{\partial y_t}{\partial h_t} \frac{d h_t}{dW}.
+\]
+From $h_t = f(W h_{t-1} + V x_t + b)$ and the multivariate chain rule,
+\begin{align*}
+\frac{d h_t}{dW}
+&= \frac{\partial h_t}{\partial W} + \frac{\partial h_t}{\partial h_{t-1}} \frac{d h_{t-1}}{dW}
+= \frac{\partial h_t}{\partial W} + \frac{\partial h_t}{\partial h_{t-1}} \Bigl( \frac{\partial h_{t-1}}{\partial W} + \frac{\partial h_{t-1}}{\partial h_{t-2}} \frac{d h_{t-2}}{dW} \Bigr) \\
+&= \frac{\partial h_t}{\partial W} + \frac{\partial h_t}{\partial h_{t-1}} \frac{\partial h_{t-1}}{\partial W} + \frac{\partial h_t}{\partial h_{t-1}} \frac{\partial h_{t-1}}{\partial h_{t-2}} \frac{d h_{t-2}}{dW} = \dots \\
+&= \frac{\partial h_t}{\partial W} + \sum_{j=1}^{t-1} \Bigl( \prod_{k=t-j}^{t-1} \frac{\partial h_{k+1}}{\partial h_k} \Bigr) \frac{\partial h_{t-j}}{\partial W}
+= \sum_{j=0}^{t-1} \Bigl( \prod_{k=t-j}^{t-1} \frac{\partial h_{k+1}}{\partial h_k} \Bigr) \frac{\partial h_{t-j}}{\partial W},
+\end{align*}
+where for $j = 0$ the product is empty (the identity matrix). The recursion stops at $h_0 = 0$, which does not depend on $W$. Hence
+\[
+\frac{d\mathcal{L}}{dW} = \frac{1}{T} \sum_{t=1}^{T} \frac{\partial \mathcal{L}_t}{\partial y_t} \frac{\partial y_t}{\partial h_t} \Biggl( \sum_{j=0}^{t-1} \Bigl( \prod_{k=t-j}^{t-1} \frac{\partial h_{k+1}}{\partial h_k} \Bigr) \frac{\partial h_{t-j}}{\partial W} \Biggr).
+\]
+This is ordinary backpropagation applied to the unrolled graph, called \textbf{backpropagation through time} (BPTT). The term with index $j$ says how the loss at step $t$ depends on $W$ used at step $t - j$; it contains a product of $j$ Jacobians $\frac{\partial h_{k+1}}{\partial h_k}$. The gradient with respect to $V$ and $b$ is computed in the same way.
+
+\subsection{Exploding and vanishing gradients}
+
+Let $z_k = W h_k + V x_{k+1} + b$, so $h_{k+1} = f(z_k)$. Then
+\[
+\frac{\partial h_{k+1}}{\partial h_k} = \diag\bigl(f'(z_k)\bigr)\, W,
+\qquad
+\Bigl\| \frac{\partial h_{k+1}}{\partial h_k} \Bigr\| \le \bigl\| \diag\bigl(f'(z_k)\bigr) \bigr\| \cdot \|W\| .
+\]
+The contribution of step $t - j$ to the gradient at step $t$ contains the product of $j$ such matrices, so its norm behaves roughly like $\bigl\|\frac{\partial h_{k+1}}{\partial h_k}\bigr\|^{j}$:
+\begin{itemize}
+  \item $\bigl\| \frac{\partial h_{k+1}}{\partial h_k} \bigr\| > 1$: \textbf{exploding gradients}. The norm grows exponentially with $j$, the update step becomes huge and training diverges.
+  \item $\bigl\| \frac{\partial h_{k+1}}{\partial h_k} \bigr\| < 1$: \textbf{vanishing gradients}. Contributions of distant steps decay exponentially, so the network cannot learn long-range dependencies. For $f = \tanh$ we have $|f'| \le 1$, and in saturation $f' \approx 0$, so this is the typical case.
+\end{itemize}
+
+\paragraph{Gradient clipping} (against exploding gradients). Let \texttt{grad} be the gradient of all parameters.
+\begin{enumerate}
+  \item Clipping by norm: $g \leftarrow \min\Bigl(1, \dfrac{\texttt{thr}}{\|\texttt{grad}\|}\Bigr) \cdot \texttt{grad}$. The direction is kept, the norm is at most \texttt{thr}.
+  \item Clipping by value: $g \leftarrow \operatorname{clip}(\texttt{grad}, -c, c)$, every coordinate is clipped to $[-c, c]$. The direction can change.
+\end{enumerate}
+
+\paragraph{Orthogonal initialization.} Initialize $W$ with an orthogonal matrix. All its singular values equal $1$, so $\|W\|_2 = 1$ and $\|W h\| = \|h\|$: at the start of training the linear part neither blows up nor shrinks the gradient.
+
+\section{LSTM and GRU}
+
+\subsection{RNN cell}
+
+In a plain RNN, the state is completely rewritten at every step: $h_t = \tanh(W h_{t-1} + V x_t + b)$. Information from distant steps has to pass through many multiplications by $W$ and many non-linearities, which is exactly what causes vanishing gradients.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, op/.style={draw, circle, inner sep=1pt, minimum size=6mm}]
+  \draw[thick] (0,-1) rectangle (3.2,0.8);
+  \node (hin) at (-1.4,0) {$h_{t-1}$};
+  \node[op] (plus) at (0.8,0) {$+$};
+  \node[op] (act) at (2.2,0) {$\tanh$};
+  \node (hout) at (4.4,0) {$h_t$};
+  \node (x) at (0.8,-1.8) {$x_t$};
+  \draw[->] (hin) -- node[above]{$W$} (plus);
+  \draw[->] (x) -- node[right]{$V$} (plus);
+  \draw[->] (plus) -- (act);
+  \draw[->] (act) -- (hout);
+\end{tikzpicture}
+\caption{A plain RNN cell.}
+\end{figure}
+
+\subsection{LSTM (long short-term memory)}
+
+LSTM keeps, besides $h_t$, a second state: the \emph{cell state} $c_t$ (memory). Information is written to and erased from it by \emph{gates}, vectors with entries in $(0, 1)$ that multiply other vectors elementwise. With $\sigma$ the sigmoid and $\odot$ elementwise product:
+\begin{align*}
+g_t &= \tanh\bigl(W_g h_{t-1} + V_g x_t + b_g\bigr) && \text{candidate values}, \\
+i_t &= \sigma\bigl(W_i h_{t-1} + V_i x_t + b_i\bigr) && \text{input gate: what to write}, \\
+f_t &= \sigma\bigl(W_f h_{t-1} + V_f x_t + b_f\bigr) && \text{forget gate: what to keep}, \\
+o_t &= \sigma\bigl(W_o h_{t-1} + V_o x_t + b_o\bigr) && \text{output gate: what to show}, \\
+c_t &= f_t \odot c_{t-1} + i_t \odot g_t, \\
+h_t &= o_t \odot \tanh(c_t).
+\end{align*}
+All four pre-activations are computed by one linear layer from $(x_t, h_{t-1})$, so an LSTM has $4$ times more parameters than an RNN with the same hidden size.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, op/.style={draw, circle, inner sep=0.5pt, minimum size=7mm, font=\small}]
+  \draw[thick] (0,-4.2) rectangle (8.4,1.0);
+  \node (cin) at (-1.2,0.3) {$c_{t-1}$};
+  \node (cout) at (9.6,0.3) {$c_t$};
+  \node (hin) at (-1.2,-2.0) {$h_{t-1}$};
+  \node (hout) at (9.6,-3.4) {$h_t$};
+  \node (x) at (1.0,-5.0) {$x_t$};
+  \node[op] (lin) at (1.0,-2.0) {$+$};
+  \node[op] (sf) at (2.8,-0.6) {$\sigma$};
+  \node[op] (si) at (2.8,-1.5) {$\sigma$};
+  \node[op] (tg) at (2.8,-2.4) {$\tanh$};
+  \node[op] (so) at (2.8,-3.4) {$\sigma$};
+  \node[op] (mf) at (4.4,0.3) {$\odot$};
+  \node[op] (pl) at (6.0,0.3) {$+$};
+  \node[op] (mi) at (4.4,-1.95) {$\odot$};
+  \node[op] (tc) at (7.4,-1.4) {$\tanh$};
+  \node[op] (mo) at (7.4,-3.4) {$\odot$};
+  \draw[->] (hin) -- node[above]{\small $W$} (lin);
+  \draw[->] (x) -- node[right]{\small $V$} (lin);
+  \draw (lin.north) |- (2.0,-0.6);
+  \draw[->] (2.0,-0.6) -- (sf);
+  \draw[->] (2.0,-1.5) -- (si);
+  \draw[->] (2.0,-2.4) -- (tg);
+  \draw[->] (2.0,-3.4) -- (so);
+  \draw (lin.east) -- (2.0,-2.0);
+  \draw (2.0,-0.6) -- (2.0,-3.4);
+  \draw[->] (cin) -- (mf);
+  \draw[->] (sf) -| node[pos=0.25, above]{\small $f_t$} (mf);
+  \draw[->] (mf) -- (pl);
+  \draw[->] (si) -| node[pos=0.25, above]{\small $i_t$} (mi);
+  \draw[->] (tg) -| node[pos=0.25, below]{\small $g_t$} (mi);
+  \draw[->] (mi) -| (pl);
+  \draw[->] (pl) -- (cout);
+  \draw[->] (7.4,0.3) -- (tc);
+  \draw[->] (tc) -- (mo);
+  \draw[->] (so) -- node[pos=0.5, below]{\small $o_t$} (mo);
+  \draw[->] (mo) -- (hout);
+\end{tikzpicture}
+\caption{LSTM cell. The top line is the cell state $c_t$: it is changed only by an elementwise product and a sum.}
+\end{figure}
+
+\paragraph{Why it helps.} Along the top line of the figure, the direct dependence of $c_t$ on $c_{t-1}$ is
+\[
+\frac{\partial c_t}{\partial c_{t-1}} = \diag(f_t),
+\]
+with no multiplication by a weight matrix and no squashing non-linearity. If the forget gate is close to $1$, the gradient passes through many steps almost unchanged (like a residual connection, Lecture 5). The network itself decides, through $f_t$, what to remember and for how long.
+
+\subsection{GRU (gated recurrent unit)}
+
+GRU is a simpler gated cell with a single state $h_t$ and two gates (notation as in PyTorch):
+\begin{align*}
+r_t &= \sigma\bigl(V_r x_t + W_r h_{t-1} + b_r\bigr) && \text{reset gate}, \\
+z_t &= \sigma\bigl(V_z x_t + W_z h_{t-1} + b_z\bigr) && \text{update gate}, \\
+n_t &= \tanh\bigl(V_n x_t + b_{in} + r_t \odot (W_n h_{t-1} + b_{hn})\bigr) && \text{candidate state}, \\
+h_t &= (1 - z_t) \odot n_t + z_t \odot h_{t-1}.
+\end{align*}
+The new state is a convex combination of the old state and the candidate: if $z_t \approx 1$, the state is copied unchanged (the same gradient highway as in LSTM); the reset gate $r_t$ controls how much of the old state is used to compute the candidate. GRU has $3$ blocks of weights instead of $4$ and usually works about as well as LSTM.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, op/.style={draw, circle, inner sep=0.5pt, minimum size=6mm, font=\small}]
+  \draw[thick] (0,-2.4) rectangle (5.6,0.9);
+  \node (hin) at (-1.2,0.4) {$h_{t-1}$};
+  \node (hout) at (6.8,0.4) {$h_t$};
+  \node[op] (mz) at (2.4,0.4) {$\odot$};
+  \node[op] (pl) at (4.4,0.4) {$+$};
+  \node (z) at (2.4,1.5) {$z_t$};
+  \node[op] (mr) at (1.2,-1.6) {$\odot$};
+  \node[op] (ad) at (2.4,-1.6) {$+$};
+  \node[op] (th) at (3.4,-1.6) {$\tanh$};
+  \node[op] (m1) at (4.4,-1.6) {$\odot$};
+  \node (r) at (1.2,-3.2) {$r_t$};
+  \node (x) at (2.4,-3.2) {$x_t$};
+  \node (oz) at (4.4,-3.2) {$1 - z_t$};
+  \draw[->] (hin) -- (mz);
+  \draw[->] (z) -- (mz);
+  \draw[->] (mz) -- (pl);
+  \draw[->] (pl) -- (hout);
+  \draw[->] (0.4,0.4) -- (0.4,-1.6) -- node[above]{\small $W$} (mr);
+  \draw[->] (r) -- (mr);
+  \draw[->] (mr) -- (ad);
+  \draw[->] (x) -- node[right]{\small $V$} (ad);
+  \draw[->] (ad) -- (th);
+  \draw[->] (th) -- node[above]{\small $n_t$} (m1);
+  \draw[->] (oz) -- (m1);
+  \draw[->] (m1) -- (pl);
+\end{tikzpicture}
+\caption{GRU cell: $h_t = z_t \odot h_{t-1} + (1 - z_t) \odot n_t$.}
+\end{figure}
+
+\section{Types of sequence tasks}
+
+\paragraph{1) Many-to-one.} A whole sequence is mapped to one output, e.g.\ \emph{text classification}. The last hidden state $h_T$ summarizes the sequence; the prediction is $y = \text{Linear}(h_T)$, and the loss $\mathcal{L}(y)$ is computed once.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, x=1.5cm, y=1cm]
+  \foreach \i/\s in {1/1, 2/2, 4/T} {
+    \node (x\i) at (\i,0) {$x_{\s}$};
+    \node (h\i) at (\i,1) {$h_{\s}$};
+    \draw[->] (x\i) -- (h\i);
+  }
+  \node (d) at (3,1) {$\cdots$};
+  \draw[->] (h1) -- (h2);
+  \draw[->] (h2) -- (d);
+  \draw[->] (d) -- (h4);
+  \node (y) at (4,2) {$y$};
+  \node (l) at (5,2) {$\mathcal{L}$};
+  \draw[->] (h4) -- (y);
+  \draw[->] (y) -- (l);
+\end{tikzpicture}
+\end{figure}
+
+\paragraph{2) One-to-many.} One input is mapped to a sequence: \emph{conditional generation}, e.g.\ image captioning or music generation in a given genre. The input is encoded into the initial state,
+\[
+h_0 = \text{Linear}\bigl(\text{Encoder}(\text{input})\bigr),
+\]
+e.g.\ the encoder is a CNN for an image. The first input token is the special token $\tok{BOS}$ (beginning of sequence); at every next step the token $x_t$ generated at the previous step is fed as input.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, x=1.8cm, y=1cm]
+  \node (h0) at (0,1) {$h_0$};
+  \node (h1) at (1,1) {$h_1$};
+  \node (h2) at (2,1) {$h_2$};
+  \node (h3) at (3,1) {$h_3$};
+  \node (d) at (4,1) {$\cdots$};
+  \node (b) at (1,0) {$\tok{BOS}$};
+  \node (i1) at (2,0) {$x_1$};
+  \node (i2) at (3,0) {$x_2$};
+  \node (o1) at (1,2) {$x_1$};
+  \node (o2) at (2,2) {$x_2$};
+  \node (o3) at (3,2) {$x_3$};
+  \draw[->] (h0) -- (h1);
+  \draw[->] (h1) -- (h2);
+  \draw[->] (h2) -- (h3);
+  \draw[->] (h3) -- (d);
+  \draw[->] (b) -- (h1);
+  \draw[->] (i1) -- (h2);
+  \draw[->] (i2) -- (h3);
+  \draw[->] (h1) -- (o1);
+  \draw[->] (h2) -- (o2);
+  \draw[->] (h3) -- (o3);
+  \draw[->, dashed] (o1) to[out=0, in=90] (1.5,1.45) to[out=-90, in=135] (i1);
+  \draw[->, dashed] (o2) to[out=0, in=90] (2.5,1.45) to[out=-90, in=135] (i2);
+\end{tikzpicture}
+\caption{One-to-many: the output of each step becomes the input of the next one.}
+\end{figure}
+
+\paragraph{3) Many-to-many (seq2seq).}
+\begin{itemize}
+  \item \emph{Aligned}, one output per input, e.g.\ \textbf{part-of-speech tagging}: $y_t = \text{Linear}(h_t)$ for every $t$.
+  \item \emph{Not aligned}, input and output have different lengths, e.g.\ \textbf{machine translation}. This is solved with an \textbf{encoder-decoder} architecture: the encoder RNN reads the input $x_1, \dots, x_T$, its last state initializes the decoder RNN with states $g_1, g_2, \dots$, which generates the output starting from $\tok{BOS}$ and feeding back its own outputs $y_1, y_2, \dots$, as in one-to-many.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, x=1.3cm, y=1cm]
+  \foreach \i in {1,2,3} {
+    \node (x\i) at (\i,0) {$x_\i$};
+    \node (h\i) at (\i,1) {$h_\i$};
+    \draw[->] (x\i) -- (h\i);
+  }
+  \draw[->] (h1) -- (h2);
+  \draw[->] (h2) -- (h3);
+  \node (b) at (4.5,0) {$\tok{BOS}$};
+  \node (yi) at (5.7,0) {$y_1$};
+  \node (g1) at (4.5,1) {$g_1$};
+  \node (g2) at (5.7,1) {$g_2$};
+  \node (y1) at (4.5,2) {$y_1$};
+  \node (y2) at (5.7,2) {$y_2$};
+  \node (d) at (6.7,1) {$\cdots$};
+  \draw[->] (h3) -- (g1);
+  \draw[->] (g1) -- (g2);
+  \draw[->] (g2) -- (d);
+  \draw[->] (b) -- (g1);
+  \draw[->] (yi) -- (g2);
+  \draw[->] (g1) -- (y1);
+  \draw[->] (g2) -- (y2);
+  \draw[->, dashed] (y1) to[out=0, in=90] (5.25,1.45) to[out=-90, in=135] (yi);
+  \draw[decorate, decoration={brace, mirror, amplitude=4pt}] (0.7,-0.4) -- node[below=4pt]{input} (3.3,-0.4);
+  \draw[decorate, decoration={brace, mirror, amplitude=4pt}] (4.1,-0.4) -- node[below=4pt]{output} (6.1,-0.4);
+\end{tikzpicture}
+\caption{Encoder-decoder for machine translation.}
+\end{figure}
+
+\section{Language model}
+
+\subsection{Autoregressive generation}
+
+A \emph{language model} gives a probability to every sequence $x = (x_0, \dots, x_T)$ of tokens. By the chain rule of probability,
+\[
+p(x) = p(x_0)\, p(x_1 \mid x_0)\, p(x_2 \mid x_0, x_1) \cdots p(x_T \mid x_0, \dots, x_{T-1}),
+\]
+so it is enough to model the distribution of the next token given the prefix. An RNN does this naturally: its state $h_t$ summarizes the prefix, and a linear layer turns it into logits over the vocabulary, $\text{logits} \in \mathbb{R}^{|\mathcal{V}|}$, then softmax gives $p(x_{t+1} \mid x_0, \dots, x_t)$.
+
+\textbf{Generation:}
+\begin{enumerate}
+  \item feed $x_0 = \tok{BOS}$, get $p(x \mid x_0 = \tok{BOS})$ and sample $x_1$ from it;
+  \item feed $x_1$, get $p(x \mid x_0 = \tok{BOS}, x_1)$ and sample $x_2$;
+  \item continue until the token $\tok{EOS}$ (end of sequence) is sampled.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, x=4.4cm, y=1.1cm, box/.style={draw, minimum width=1.4cm, minimum height=6mm}]
+  \foreach \i/\inp/\out in {0/{\tok{BOS}}/{p(x \mid \tok{BOS})}, 1/{x_1}/{p(x \mid \tok{BOS}, x_1)}, 2/{x_2}/{p(x \mid \tok{BOS}, x_1, x_2)}} {
+    \node (in\i) at (\i,0) {$\inp$};
+    \node[box] (r\i) at (\i,1) {RNN};
+    \node[box] (l\i) at (\i,2) {Linear};
+    \node (lg\i) at (\i,3) {logits $\in \mathbb{R}^{|\mathcal{V}|}$};
+    \node (o\i) at (\i,4.2) {$\out$};
+    \draw[->] (in\i) -- (r\i);
+    \draw[->] (r\i) -- (l\i);
+    \draw[->] (l\i) -- (lg\i);
+    \draw[->] (lg\i) -- node[right]{\small softmax} (o\i);
+  }
+  \draw[->] (r0) -- (r1);
+  \draw[->] (r1) -- (r2);
+  \node (d) at (2.5,1) {$\cdots$};
+  \draw[->] (r2) -- (d);
+  \draw[->, dashed] (o0.east) to[out=0, in=180] node[pos=0.5, above, sloped]{\small sample} (in1.west);
+  \draw[->, dashed] (o1.east) to[out=0, in=180] node[pos=0.5, above, sloped]{\small sample} (in2.west);
+\end{tikzpicture}
+\caption{Autoregressive generation with an RNN language model.}
+\end{figure}
+
+\subsection{Training}
+
+Let $\theta$ be the trainable parameters of the model, which gives $p_\theta(x_t \mid x_0, \dots, x_{t-1})$, and let $x = (x_0, \dots, x_T)$ be a real sequence from the dataset with $x_0 = \tok{BOS}$. Then $p(x_0) = 1$ and
+\[
+p_\theta(x) = \underbrace{p(x_0)}_{=1}\, p_\theta(x_1 \mid x_0) \cdots p_\theta(x_T \mid x_0, \dots, x_{T-1}).
+\]
+Training is maximum likelihood, i.e.\ minimization of the negative log-likelihood:
+\[
+-\log p_\theta(x) = -\sum_{t=1}^{T} \log p_\theta(x_t \mid x_0, \dots, x_{t-1}) \to \min_\theta .
+\]
+This is the cross-entropy of next-token classification, summed over all positions. During training the model gets the \emph{real} prefix $x_0, \dots, x_{t-1}$ from the dataset as input, not its own samples (this is called \emph{teacher forcing}), so all positions are computed in one pass over the sequence.
+
+\begin{thebibliography}{9}
+\bibitem{bptt} P.~Werbos. Backpropagation Through Time: What It Does and How to Do It. Proc.\ IEEE, 1990.
+\bibitem{pascanu} R.~Pascanu, T.~Mikolov, Y.~Bengio. On the Difficulty of Training Recurrent Neural Networks. ICML, 2013.
+\bibitem{lstm} S.~Hochreiter, J.~Schmidhuber. Long Short-Term Memory. Neural Computation, 1997.
+\bibitem{gru} K.~Cho et al. Learning Phrase Representations using RNN Encoder-Decoder for Statistical Machine Translation. EMNLP, 2014.
+\bibitem{seq2seq} I.~Sutskever, O.~Vinyals, Q.~Le. Sequence to Sequence Learning with Neural Networks. NeurIPS, 2014.
+\end{thebibliography}
+
+\end{document}

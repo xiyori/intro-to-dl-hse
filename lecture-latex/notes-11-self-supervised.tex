@@ -1,0 +1,319 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,shapes.geometric,decorations.pathreplacing}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\simf}{sim}
+\newcommand{\tk}[1]{\texttt{[#1]}}
+
+\title{Deep Learning 1\\Lecture 11: Self-Supervised Learning}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Self-supervised learning}
+
+In \emph{supervised} learning we are given a labeled training set and minimize the empirical risk:
+\[
+\{(x_i, y_i)\}_{i=1}^{\ell}, \qquad \frac{1}{\ell} \sum_{i=1}^{\ell} L\bigl(f(x_i), y_i\bigr) \to \min_f .
+\]
+Labels are expensive: they are produced by people (crowdsourcing platforms, experts) and take time and money. At the same time there is a huge amount of unlabeled data (texts and images on the internet) that is easy to collect: $\{x_i\}_{i=1}^{\ell}$ without $y_i$.
+
+The idea of \emph{self-supervised learning} (SSL) is to \textbf{pre-train without manual labels}. We invent an auxiliary task (a \emph{pretext task}) whose targets are computed from the data itself, train a large model on it, and then transfer the learned representations to the target (\emph{downstream}) task by fine-tuning or linear probing (Lecture 5). The pretext task itself is not important; what matters is that solving it requires a good understanding of the data.
+
+Examples of self-supervised approaches:
+\begin{itemize}
+  \item embeddings (Word2Vec, FastText, Lecture 7): predict a word from its context;
+  \item language models (Lecture 8): predict the next token;
+  \item autoencoders: reconstruct the input from its compressed representation;
+  \item contrastive learning: make representations of two views of the same object close (Section~\ref{sec:simclr}).
+\end{itemize}
+
+\section{GPT and BERT}
+
+Both models are Transformers (Lecture 9) pre-trained on a large unlabeled text corpus. They differ in architecture and in the pretext task.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, tokbox/.style={draw, minimum size=6mm}]
+  \foreach \i in {0,1,2,3} \node[tokbox] (a\i) at (\i*0.9,0) {};
+  \foreach \i in {1,2,3} {
+    \pgfmathtruncatemacro{\j}{\i-1}
+    \foreach \k in {0,...,\j} \draw[->] (a\k.north) to[out=60, in=120] (a\i.north);
+  }
+  \node at (1.35,-0.8) {GPT: directional};
+  \foreach \i in {0,1,2,3} \node[tokbox] (b\i) at (6+\i*0.9,0) {};
+  \foreach \i in {0,1,2,3} \foreach \k in {0,1,2,3} {
+    \ifnum\i<\k \draw[<->] (b\i.north) to[out=60, in=120] (b\k.north); \fi
+  }
+  \node at (7.35,-0.8) {BERT: bidirectional};
+\end{tikzpicture}
+\caption{In GPT every token attends only to the previous tokens; in BERT every token attends to all tokens.}
+\end{figure}
+
+\subsection{GPT}
+
+GPT (Generative Pre-Training of Transformers):
+\begin{itemize}
+  \item \textbf{architecture}: Transformer decoder (without encoder-decoder attention);
+  \item \textbf{directional}: masked self-attention, every token sees only the tokens to its left;
+  \item \textbf{task}: language modeling, i.e.\ next-token prediction:
+  \[
+  p(x) = p(x_1)\, p(x_2 \mid x_1) \cdots p(x_L \mid x_1, \dots, x_{L-1}), \qquad
+  -\sum_{t} \log p(x_t \mid x_{<t}) \to \min .
+  \]
+\end{itemize}
+Since the model is a language model, it can generate text, which makes it suitable for generation tasks.
+
+\subsection{BERT}
+
+BERT (Bidirectional Encoder Representations from Transformers):
+\begin{itemize}
+  \item \textbf{architecture}: Transformer encoder;
+  \item \textbf{bidirectional}: ordinary self-attention, every token sees the whole sequence;
+  \item \textbf{task}: masked language modeling (MLM) and next sentence prediction (NSP).
+\end{itemize}
+An ordinary language model cannot be trained with a bidirectional encoder: if a token sees the whole sequence, it sees the token it has to predict. So the task is changed.
+
+\subsection{Masked language modeling}
+
+Some tokens of the input are hidden, and the model has to restore them from the context on both sides.
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, node distance=7mm]
+  \node (s) {\texttt{This | is | a | sample | sequence}};
+  \node[below=of s] (m) {\texttt{[MASK] | is | a | sample | [MASK]}};
+  \node[below=of m, draw, minimum width=4cm, minimum height=7mm] (e) {Transformer encoder};
+  \node[below=of e] (o) {\texttt{That | is | a | sample | sentence}};
+  \draw[->] (s) -- node[right]{masking} (m);
+  \draw[->] (m) -- (e);
+  \draw[->] (e) -- (o);
+  \node[below=1mm of o.south west, anchor=north west, font=\small] {each position: a distribution over tokens};
+\end{tikzpicture}
+\caption{Masked language modeling. The model predicted ``That'' and ``sentence'' instead of the true ``This'' and ``sequence''; the loss is the cross-entropy with the true tokens.}
+\end{figure}
+
+At every position the encoder outputs a distribution over the vocabulary. The original tokens are kept as targets, and the \textbf{loss is computed only over the masked positions} (the model can trivially copy the other ones). The gradient still flows through the whole network.
+
+\paragraph{Masking procedure.} The token \tk{MASK} never occurs in real texts, so if the model saw it at every predicted position, there would be a mismatch between pre-training and fine-tuning. Therefore:
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \node (all) at (0,0) {all tokens};
+  \node (sel) at (-2.5,-1.2) {$15\%$ selected};
+  \node (unc) at (3.2,-1.2) {$85\%$ unchanged};
+  \node[align=center] (m) at (-5.6,-2.6) {$80\%$\\replaced by \tk{MASK}};
+  \node[align=center] (r) at (-2.5,-2.6) {$10\%$\\random token};
+  \node[align=center] (u) at (0.4,-2.6) {$10\%$\\unchanged};
+  \draw[->] (all) -- (sel);
+  \draw[->] (all) -- (unc);
+  \draw[->] (sel) -- (m);
+  \draw[->] (sel) -- (r);
+  \draw[->] (sel) -- (u);
+  \node[draw, dashed, rounded corners, fit=(sel)(m)(r)(u), inner sep=4pt] (box) {};
+  \node[below=1mm of box.south, font=\small] {loss is computed only for these tokens};
+\end{tikzpicture}
+\end{figure}
+The model never knows which of the tokens it sees are corrupted, so it has to build a good representation of every token.
+
+\subsection{Next sentence prediction}
+
+MLM teaches the model token-level context, but not relations between sentences. The second task, NSP, is binary classification: given two sentences $T$ and $S$, is $S$ the actual next sentence after $T$ in the text? Positive pairs are taken from the corpus, negative pairs are formed with a random sentence $S$ (50/50).
+
+\paragraph{Model input.} Let $T = t_1, \dots, t_N$, $S = s_1, \dots, s_M$. The input is
+\[
+\tk{CLS}\; t_1\; t_2 \;\dots\; t_N\; \tk{SEP}\; s_1 \;\dots\; s_{M-1}\; s_M ,
+\]
+where some of the tokens are masked for MLM. The special token \tk{SEP} separates the sentences. The special token \tk{CLS} is put at the beginning: after all self-attention layers its output vector aggregates information about the whole input and is used as the representation of the sequence. A linear head on top of it gives a distribution over $\{0, 1\}$, trained with the cross-entropy loss. The total loss is
+\[
+\mathcal{L}_{\text{BERT}} = \mathcal{L}_{\text{MLM}} + \mathcal{L}_{\text{NSP}} .
+\]
+
+\paragraph{Input embeddings.} The embedding of every input token is the sum of three learned embeddings: the token embedding, the position embedding and the segment embedding (whether the token belongs to the first sentence $A$ or to the second $B$):
+\begin{center}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{rcccccccccc}
+input & \tk{CLS} & $t_1$ & $t_2$ & $\dots$ & $t_N$ & \tk{SEP} & $s_1$ & $\dots$ & $s_M$ \\
+\midrule
+token & $E_{\tk{CLS}}$ & $E_{t_1}$ & $E_{t_2}$ & $\dots$ & $E_{t_N}$ & $E_{\tk{SEP}}$ & $E_{s_1}$ & $\dots$ & $E_{s_M}$ \\
+$+$ position & $E_0$ & $E_1$ & $E_2$ & $\dots$ & $E_N$ & $E_{N+1}$ & $E_{N+2}$ & $\dots$ & $E_{N+M+1}$ \\
+$+$ segment & $E_A$ & $E_A$ & $E_A$ & $\dots$ & $E_A$ & $E_A$ & $E_B$ & $\dots$ & $E_B$ \\
+\end{tabular}
+\end{center}
+
+\subsection{Using BERT for downstream tasks}
+
+For a classification task, the pre-trained encoder is kept and a new linear head is put on top of the output of \tk{CLS}:
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth]
+  \node[draw, minimum width=5cm, minimum height=9mm] (enc) {Transformer encoder};
+  \node[below=6mm of enc] (in) {\tk{CLS} \quad $t_1$ \quad $t_2$ \quad $\dots$};
+  \node[above=6mm of enc] (out) {$x_{\tk{CLS}}$ \quad $x_1$ \quad $x_2$ \quad $\dots$};
+  \node[draw, trapezium, trapezium angle=70, minimum height=7mm, above=6mm of out.west, anchor=south west, font=\small] (head) {linear head};
+  \draw[->] (in) -- (enc);
+  \draw[->] (enc) -- (out);
+  \draw[->] ($(out.west)+(0.45,0.25)$) -- (head.south -| {$(out.west)+(0.45,0)$});
+  \node[right=4mm of out, font=\small] {embeddings};
+\end{tikzpicture}
+\caption{Linear probing on the \tk{CLS} embedding.}
+\end{figure}
+In \emph{linear probing} only the head is trained, in \emph{fine-tuning} the encoder is trained too (Lecture 5).
+
+\paragraph{GLUE.} The General Language Understanding Evaluation benchmark is a set of 9 NLP tasks, all of them classification (or regression) of a sentence or a pair of sentences. For example:
+\begin{enumerate}
+  \item \textbf{CoLA} (Corpus of Linguistic Acceptability): is the sentence grammatically acceptable? Binary classification of one sentence.
+  \item \textbf{MNLI} (Multi-Genre Natural Language Inference): given a premise and a hypothesis, does the premise entail the hypothesis, contradict it, or neither? 3 classes, a pair of sentences.
+\end{enumerate}
+The final score is the average over the tasks. At the time of publication BERT outperformed the previous models, including GPT, on GLUE.
+
+\subsection{BERT-like models in other domains}
+\begin{itemize}
+  \item \textbf{NLP:} RoBERTa (BERT trained longer on more data, without NSP, with dynamic masking), ALBERT (parameter sharing between layers, fewer parameters).
+  \item \textbf{Images:} BEiT (masked image modeling: patches of an image are masked and the model predicts them).
+  \item \textbf{Audio:} HuBERT (masked prediction of discrete units of speech).
+\end{itemize}
+
+\section{Self-supervised learning for images}
+
+\subsection{Pretext tasks}
+
+The first attempts used tasks whose answer is known by construction:
+\begin{enumerate}
+  \item \textbf{Rotation angle prediction:} rotate the image by $\alpha \in \{0^\circ, 90^\circ, 180^\circ, 270^\circ\}$ and predict $\alpha$ (4-class classification). To solve it, the model has to understand where the ``top'' of objects is.
+  \item \textbf{Jigsaw puzzle:} cut the image into patches (e.g.\ a $3 \times 3$ grid), shuffle them, and predict the permutation.
+  \item \textbf{Image colorization:} convert the image to grayscale and predict the original colours.
+\end{enumerate}
+These tasks gave moderate success: supervised pre-training on ImageNet remained better. Contrastive methods worked much better.
+
+\subsection{Triplet loss}
+
+Let $f$ be a neural network that maps objects to embeddings. We want the distance between embeddings to reflect the semantic distance between objects:
+\[
+\bigl\| f(x) - f(y) \bigr\|_2^2 \text{ is small} \iff x \text{ and } y \text{ are semantically close}.
+\]
+Take an \emph{anchor} $A$, a \emph{positive} $P$ (an object similar to $A$, e.g.\ the same class) and a \emph{negative} $N$ (a dissimilar object). The triplet loss pulls $P$ towards $A$ and pushes $N$ away from it:
+\[
+\max\Bigl( \bigl\|f(A) - f(P)\bigr\|_2^2 - \bigl\|f(A) - f(N)\bigr\|_2^2 + m,\; 0 \Bigr) \to \min_f, \qquad m > 0 .
+\]
+The loss is zero once the negative is farther from the anchor than the positive by at least the margin $m$. Without the margin the trivial solution $f \equiv \text{const}$ would give zero loss.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth]
+  \fill (0,0) circle (2pt) node[above right] {$A$};
+  \fill (-1.8,-0.9) circle (2pt) node[left] {$P$};
+  \fill (0.6,-1.6) circle (2pt) node[right] {$N$};
+  \draw[->, thick] (-1.8,-0.9) -- (-0.8,-0.4);
+  \draw[->, thick] (0.45,-1.2) -- (0.8,-2.2);
+  \node[font=\small] at (-1.6,-0.2) {pull};
+  \node[font=\small] at (1.35,-1.95) {push};
+\end{tikzpicture}
+\end{figure}
+
+\begin{remark}
+In its basic form the triplet loss is not self-supervised: to know which objects are positives and negatives, we need labels (e.g.\ which photos show the same person, as in face recognition). This is \emph{metric learning}. Contrastive SSL methods get the positives without labels.
+\end{remark}
+
+\subsection{SimCLR}
+\label{sec:simclr}
+
+SimCLR (A Simple Framework for Contrastive Learning of Visual Representations) gets positive pairs for free: two random augmentations of the same image are a positive pair, all other images in the batch are negatives.
+
+Let $\{x_i\}_{i=1}^{N}$ be a batch of images. Every image is augmented twice with a random augmentation function $A(\cdot)$, which gives a double batch $\{\tilde x_i\}_{i=1}^{2N}$ of augmented images: $\tilde x_i$ and $\tilde x_{i+N}$ are two views of $x_i$.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, x=2.6cm, y=1.3cm]
+  \node (x) at (0.5,0) {$x_i$};
+  \node (a1) at (0,-1) {$\tilde x_i$};
+  \node (a2) at (1,-1) {$\tilde x_{i+N}$};
+  \node (t1) at (0,-2) {$t_i$};
+  \node (t2) at (1,-2) {$t_{i+N}$};
+  \node (z1) at (0,-3) {$z_i$};
+  \node (z2) at (1,-3) {$z_{i+N}$};
+  \draw[->] (x) -- node[left]{$A(\cdot)$} (a1);
+  \draw[->] (x) -- node[right]{$A(\cdot)$} (a2);
+  \draw[->] (a1) -- node[left]{$f$} (t1);
+  \draw[->] (a2) -- node[right]{$f$} (t2);
+  \draw[->] (t1) -- node[left]{$g$} (z1);
+  \draw[->] (t2) -- node[right]{$g$} (z2);
+  \draw[<->] (z1) -- (z2);
+  \node[font=\small] at (0.5,-3.35) {maximize agreement};
+  \node[right, font=\small] at (1.4,-2) {$t_i \in \mathbb{R}^{d}$: general embeddings};
+  \node[right, font=\small] at (1.4,-3) {$z_i \in \mathbb{R}^{d'}$: specialized embeddings};
+  
+  \node[right, font=\small] at (1.4,-3.55) {($g$ and $z_i$ are dropped before fine-tuning)};
+\end{tikzpicture}
+\caption{SimCLR. $f$ is the encoder (e.g.\ a ResNet), $g$ is a small MLP (projection head).}
+\end{figure}
+
+The encoder $f$ produces general embeddings $t_i = f(\tilde x_i)$. A small projection head $g$ maps them to $z_i = g(t_i)$, on which the loss is computed. After pre-training $g$ is dropped, and $t_i$ are used for downstream tasks: $z_i$ are specialized for the contrastive task and lose information useful for other tasks (e.g.\ colour, which the augmentations make irrelevant).
+
+\paragraph{Contrastive loss.} Let
+\[
+\simf(x, y) = \frac{\langle x, y \rangle}{\|x\|_2\, \|y\|_2}
+\]
+be the cosine similarity. For the positive pair $(z_i, z_{i+N})$
+\[
+\ell(z_i, z_{i+N}) = -\log \frac{\exp\bigl(\simf(z_i, z_{i+N})\bigr)}{\sum_{k=1}^{2N} \mathbb{I}\{k \neq i\} \exp\bigl(\simf(z_i, z_k)\bigr)} .
+\]
+This is the cross-entropy of a $(2N - 1)$-class classification: among all other $2N - 1$ views in the double batch, find the one that came from the same image. The numerator pulls the positive pair together, the denominator pushes $z_i$ away from the $2N - 2$ negatives. The loss is not symmetric, so it is averaged over both orders:
+\[
+L(z_i, z_{i+N}) = \frac12 \bigl( \ell(z_i, z_{i+N}) + \ell(z_{i+N}, z_i) \bigr),
+\]
+and then over all $N$ pairs of the batch. More negatives make the task harder and the representations better, so SimCLR uses very large batches (thousands of images).
+
+\begin{remark}
+In the original paper the similarities are divided by a temperature $\tau > 0$:
+\[
+\ell(z_i, z_{i+N}) = -\log \frac{\exp\bigl(\simf(z_i, z_{i+N}) / \tau\bigr)}{\sum_{k=1}^{2N} \mathbb{I}\{k \neq i\} \exp\bigl(\simf(z_i, z_k) / \tau\bigr)} .
+\]
+This loss is called NT-Xent (normalized temperature-scaled cross-entropy). The cosine similarity lies in $[-1, 1]$, so without $\tau$ the softmax cannot become sharp; small $\tau$ (e.g.\ $0.1$--$0.5$) is used in practice.
+\end{remark}
+
+\paragraph{Augmentations.} The choice of augmentations defines what the representations become invariant to. SimCLR uses:
+\begin{enumerate}
+  \item random crop (with resize back to the original size);
+  \item colour jitter (brightness, contrast, saturation, hue);
+  \item conversion to grayscale;
+  \item Gaussian blur;
+  \item noise.
+\end{enumerate}
+The combination of random crop and colour distortion is the most important. With crops alone, two views of an image share the colour histogram, and the network can solve the task by comparing colours instead of learning about the content.
+
+\begin{thebibliography}{9}
+\bibitem{gpt} A.~Radford et al. Improving Language Understanding by Generative Pre-Training. 2018.
+\bibitem{bert} J.~Devlin et al. BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding. NAACL, 2019.
+\bibitem{glue} A.~Wang et al. GLUE: A Multi-Task Benchmark and Analysis Platform for Natural Language Understanding. ICLR, 2019.
+\bibitem{roberta} Y.~Liu et al. RoBERTa: A Robustly Optimized BERT Pretraining Approach. 2019.
+\bibitem{albert} Z.~Lan et al. ALBERT: A Lite BERT for Self-supervised Learning of Language Representations. ICLR, 2020.
+\bibitem{beit} H.~Bao et al. BEiT: BERT Pre-Training of Image Transformers. ICLR, 2022.
+\bibitem{hubert} W.-N.~Hsu et al. HuBERT: Self-Supervised Speech Representation Learning by Masked Prediction of Hidden Units. 2021.
+\bibitem{rotation} S.~Gidaris, P.~Singh, N.~Komodakis. Unsupervised Representation Learning by Predicting Image Rotations. ICLR, 2018.
+\bibitem{jigsaw} M.~Noroozi, P.~Favaro. Unsupervised Learning of Visual Representations by Solving Jigsaw Puzzles. ECCV, 2016.
+\bibitem{color} R.~Zhang, P.~Isola, A.~Efros. Colorful Image Colorization. ECCV, 2016.
+\bibitem{facenet} F.~Schroff, D.~Kalenichenko, J.~Philbin. FaceNet: A Unified Embedding for Face Recognition and Clustering. CVPR, 2015.
+\bibitem{simclr} T.~Chen et al. A Simple Framework for Contrastive Learning of Visual Representations. ICML, 2020.
+\end{thebibliography}
+
+\end{document}

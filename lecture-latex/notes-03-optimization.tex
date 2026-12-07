@@ -1,0 +1,271 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+
+\title{Deep Learning 1\\Lecture 3: Optimization of Neural Networks}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Stochastic gradient descent}
+
+Computing the gradient of the full empirical risk over $\ell$ objects at every step is too expensive. Instead, at step $t$ we sample a mini-batch of size $B$:
+\[
+\mathcal{L}^t(w) = \frac{1}{B} \sum_{i=1}^{B} L\bigl(f_w(x_{t_i}), y_{t_i}\bigr), \qquad t_i \sim \mathcal{U}\{1, \dots, \ell\}.
+\]
+Its gradient is an unbiased estimate of the full gradient: $\mathbb{E}\,\nabla \mathcal{L}^t(w) = \nabla \mathcal{L}(w)$. SGD with learning rate $\eta_t$:
+\[
+g_t = \nabla_w \mathcal{L}^t(w_{t-1}), \qquad w_t = w_{t-1} - \eta_t\, g_t .
+\]
+
+\section{SGD with momentum}
+
+\[
+\begin{cases}
+g_t = \nabla_w \mathcal{L}^t(w_{t-1}), \\
+m_t = \mu\, m_{t-1} + g_t, \\
+w_t = w_{t-1} - \eta_t\, m_t,
+\end{cases}
+\qquad m_0 = 0, \quad 0 \le \mu < 1, \quad \text{typically } \mu = 0.9 .
+\]
+Unrolling the recursion, $m_t = \sum_{k=0}^{t-1} \mu^k g_{t-k}$: the step is an exponentially weighted sum of past gradients. In a narrow ``ravine'' of the loss, the gradient components across the ravine change sign from step to step and cancel out, while the components along the ravine have a constant sign and accumulate (up to a factor $\frac{1}{1-\mu} = 10$ for $\mu = 0.9$). As a result the trajectory oscillates less and moves faster towards the minimum.
+
+\section{L2 regularization and weight decay}
+
+Add an L2 penalty to the loss:
+\[
+\mathcal{L}^t(w) \;\to\; \mathcal{L}^t_\lambda(w) := \mathcal{L}^t(w) + \frac{\lambda}{2} \|w\|_2^2, \qquad \nabla_w \|w\|_2^2 = 2w .
+\]
+Then SGD with momentum becomes
+\[
+\begin{cases}
+g_t = \nabla_w \mathcal{L}^t(w_{t-1}) + \lambda w_{t-1}, \\
+m_t = \mu\, m_{t-1} + g_t, \\
+w_t = w_{t-1} - \eta_t m_t ,
+\end{cases}
+\]
+and
+\[
+w_t = w_{t-1} - \eta_t\bigl(\mu m_{t-1} + g_t\bigr)
+= w_{t-1}\,(1 - \eta_t \lambda) - \eta_t \bigl(\underbrace{\mu m_{t-1} + \nabla_w \mathcal{L}^t(w_{t-1})}_{m_t^{\text{old}}}\bigr).
+\]
+So every step first shrinks the weights by the factor $(1 - \eta_t\lambda)$ and then makes the usual momentum step. This is called \emph{weight decay}. For SGD the L2 penalty and weight decay are the same thing; for Adam they are not (see AdamW). Typical values: $\lambda \approx 10^{-4}, 10^{-5}$.
+
+\section{Adam}
+
+Adam combines two ideas:
+\begin{enumerate}
+  \item \textbf{adaptive learning rate} for every coordinate (as in AdaGrad / RMSProp): divide the step by a running estimate of the gradient scale;
+  \item \textbf{momentum}.
+\end{enumerate}
+The algorithm:
+\[
+\begin{cases}
+g_t = \nabla_w \mathcal{L}^t(w_{t-1}) + \lambda w_{t-1}, \\
+m_t = \beta_1 m_{t-1} + (1 - \beta_1)\, g_t, \\
+v_t = \beta_2 v_{t-1} + (1 - \beta_2)\, g_t \odot g_t, \\
+\hat m_t = \dfrac{m_t}{1 - \beta_1^t}, \qquad \hat v_t = \dfrac{v_t}{1 - \beta_2^t}, \\[2mm]
+w_t = w_{t-1} - \eta_t \dfrac{\hat m_t}{\sqrt{\hat v_t} + \varepsilon},
+\end{cases}
+\]
+where all operations are elementwise, $m_0 = v_0 = 0$, and the hyperparameters are usually $\beta_1 = 0.9$, $\beta_2 = 0.999$, $\varepsilon \approx 10^{-8}$.\footnote{Some sources write $\sqrt{\hat v_t + \varepsilon}$; the difference is negligible. Bias correction below relies on the zero initialization $v_0 = 0$.}
+
+\subsection{Bias correction}
+
+Unroll the recursion for $m_t$ with $m_0 = 0$:
+\[
+m_t = (1 - \beta_1) g_t + \beta_1 m_{t-1} = (1 - \beta_1) g_t + \beta_1 (1 - \beta_1) g_{t-1} + \beta_1^2 m_{t-2} = \dots = \sum_{k=0}^{t-1} (1 - \beta_1)\, \beta_1^k\, g_{t-k}.
+\]
+The weights sum to $(1 - \beta_1) \sum_{k=0}^{t-1} \beta_1^k = 1 - \beta_1^t < 1$, so for small $t$ the estimate is biased towards zero. Dividing by $1 - \beta_1^t$ fixes this:
+\[
+\hat m_t = \frac{1 - \beta_1}{1 - \beta_1^t} \sum_{k=0}^{t-1} \beta_1^k g_{t-k}
+= \frac{\sum_{k=0}^{t-1} \beta_1^k g_{t-k}}{\sum_{j=0}^{t-1} \beta_1^j}
+= \sum_{k=0}^{t-1} \alpha_k\, g_{t-k}, \qquad
+\alpha_k = \frac{\beta_1^k}{\sum_{j=0}^{t-1} \beta_1^j}, \quad \sum_k \alpha_k = 1 .
+\]
+So $\hat m_t$ is a weighted average of past gradients, $\hat m_t \approx \mathbb{E} g$. In the same way
+\[
+\hat v_t \approx \mathbb{E}[g \odot g] = \mathrm{Var}(g) + \mathbb{E} g \odot \mathbb{E} g .
+\]
+
+\subsection{Why the step adapts}
+
+Look at one coordinate and ignore $\varepsilon$. The step is $\eta_t r$ with
+\[
+r = \frac{\hat m_t}{\sqrt{\hat v_t}} \approx \frac{\mathbb{E} g}{\sqrt{\mathrm{Var}(g) + (\mathbb{E} g)^2}}, \qquad |r| \le 1 .
+\]
+\begin{enumerate}
+  \item \textbf{Far from the optimum.} All mini-batches agree on the direction, $\mathrm{Var}(g) \approx 0$, hence $|r| \approx 1$: we get a long step of size $\approx \eta_t$, independent of the scale of the gradient.
+  \item \textbf{Close to the optimum.} $\mathbb{E} g \approx 0$ while the noise remains, $\mathrm{Var}(g) \gg 0$, hence $|r| < 1$ and the step shrinks automatically.
+\end{enumerate}
+In other words, $r$ is a signal-to-noise ratio of the gradient.
+
+In practice: SGD + momentum is a common choice for convolutional networks; Adam is used for RNNs and transformers.
+
+\subsection{Weight decay in Adam and AdamW}
+
+With L2 regularization inside $g_t$, let us look at the term that contains $\lambda$:
+\[
+w_t = w_{t-1} - \eta_t \frac{\hat m_t}{\sqrt{\hat v_t} + \varepsilon}
+= w_{t-1} - \eta_t \frac{\beta_1 m_{t-1} + (1 - \beta_1)\bigl(\nabla_w \mathcal{L}^t(w_{t-1}) + \lambda w_{t-1}\bigr)}{(1 - \beta_1^t)\bigl(\sqrt{\hat v_t} + \varepsilon\bigr)}
+\]
+\[
+= w_{t-1} \Bigl(1 - \frac{\eta_t \lambda (1 - \beta_1)}{(1 - \beta_1^t)\bigl(\sqrt{\hat v_t} + \varepsilon\bigr)}\Bigr) - \dots
+\]
+The decay factor now contains $\sqrt{\hat v_t}$, so every weight is shrunk with its own coefficient: weights with large gradients are decayed less. This is not weight decay any more and works worse.
+
+\textbf{AdamW} (Loshchilov and Hutter) decouples weight decay from the gradient step:
+\[
+\begin{cases}
+g_t = \nabla_w \mathcal{L}^t(w_{t-1}), \\
+m_t = \beta_1 m_{t-1} + (1 - \beta_1)\, g_t, \\
+v_t = \beta_2 v_{t-1} + (1 - \beta_2)\, g_t \odot g_t, \\
+\hat m_t = \dfrac{m_t}{1 - \beta_1^t}, \qquad \hat v_t = \dfrac{v_t}{1 - \beta_2^t}, \\[2mm]
+w_t = w_{t-1}(1 - \lambda \eta_t) - \eta_t \dfrac{\hat m_t}{\sqrt{\hat v_t} + \varepsilon}.
+\end{cases}
+\]
+AdamW is the standard optimizer for transformers.
+
+\section{Flat minima and SAM}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=6.5cm, height=4.5cm, axis lines=none, domain=-3:3, samples=300, title={sharp minimum}, ymin=-0.2, ymax=4.5]
+  \addplot[black, thick] {4*(1-exp(-6*x^2))};
+  \addplot[black, dashed] {4*(1-exp(-6*(x-0.35)^2))};
+  \addplot[only marks, mark=*] coordinates {(0,0)};
+\end{axis}
+\end{tikzpicture}
+\qquad
+\begin{tikzpicture}
+\begin{axis}[width=6.5cm, height=4.5cm, axis lines=none, domain=-3:3, samples=300, title={flat minimum}, ymin=-0.2, ymax=4.5]
+  \addplot[black, thick] {4*(1-exp(-0.25*x^4))};
+  \addplot[black, dashed] {4*(1-exp(-0.25*(x-0.35)^4))};
+  \addplot[only marks, mark=*] coordinates {(0,0)};
+\end{axis}
+\end{tikzpicture}
+\caption{Solid: train loss, dashed: test loss (slightly shifted). The model (dot) sits at the train minimum. In a sharp minimum the shift causes a large increase of the test loss; in a flat one it barely matters.}
+\end{figure}
+
+The test loss landscape is a slightly shifted version of the train one. Hence we want not just a minimum with a small loss, but one where the loss stays small in the whole neighbourhood of the weights: a \emph{flat} minimum. Flat minima are believed to generalize better.
+
+\paragraph{Sharpness-Aware Minimization (SAM).} The motivation is a generalization bound: for any $\rho > 0$, with high probability over the training set,
+\[
+\mathcal{L}_{\text{test}}(w) \le \max_{\|\varepsilon\|_2 \le \rho} \mathcal{L}_{\text{train}}(w + \varepsilon) + h\bigl(\|w\|_2^2 / \rho^2\bigr),
+\]
+where $h\colon \mathbb{R}_+ \to \mathbb{R}_+$ is strictly increasing. Rewrite the first term as
+\[
+\max_{\|\varepsilon\|_2 \le \rho} \mathcal{L}_{\text{train}}(w + \varepsilon)
+= \underbrace{\Bigl[\max_{\|\varepsilon\|_2 \le \rho} \mathcal{L}_{\text{train}}(w + \varepsilon) - \mathcal{L}_{\text{train}}(w)\Bigr]}_{\text{sharpness}} + \mathcal{L}_{\text{train}}(w).
+\]
+The last term $h(\cdot)$ is handled by ordinary weight decay. So we solve
+\[
+\min_w \max_{\|\varepsilon\| \le \rho} \mathcal{L}(w + \varepsilon),
+\]
+i.e.\ minimize the worst loss in the ball of radius $\rho$ around $w$.
+
+\paragraph{Inner maximization.} Use the linearization $\mathcal{L}(w + \varepsilon) \approx \mathcal{L}(w) + \varepsilon^\top \nabla \mathcal{L}(w)$. By Cauchy--Schwarz, $\varepsilon^\top \nabla \mathcal{L}(w) \le \|\varepsilon\|\,\|\nabla \mathcal{L}(w)\| \le \rho \|\nabla \mathcal{L}(w)\|$ with equality for
+\[
+\varepsilon^* = \rho \frac{\nabla \mathcal{L}(w)}{\|\nabla \mathcal{L}(w)\|},
+\]
+a step of length $\rho$ \emph{up} the gradient.
+
+\paragraph{Algorithm.} At every step:
+\begin{enumerate}
+  \item compute $g = \nabla \mathcal{L}(w)$ on the mini-batch;
+  \item go to the ``worst'' point $w + \varepsilon^*$, $\varepsilon^* = \rho\, g / \|g\|$;
+  \item compute $g_{\text{SAM}} = \nabla \mathcal{L}(w)\big|_{w + \varepsilon^*}$ (the dependence of $\varepsilon^*$ on $w$ is ignored);
+  \item update the \emph{original} weights $w$ with $g_{\text{SAM}}$ using any base optimizer (SGD, Adam).
+\end{enumerate}
+\textbf{Cost:} two forward+backward passes per step, i.e.\ roughly $\times 2$ in time. The hyperparameter $\rho$ is usually around $0.05$.
+
+\textbf{Intuition:} if the minimum is sharp, the point $w + \varepsilon^*$ is already far up the wall, and its gradient pushes strongly out of the pit. In a flat minimum $g_{\text{SAM}} \approx g$ and the update almost coincides with the usual one.
+
+\section{Stochastic Weight Averaging (SWA)}
+
+\textbf{Idea:} average the weights themselves along the SGD trajectory, not the predictions of different models.
+
+\textbf{Algorithm:}
+\begin{enumerate}
+  \item Train the model as usual for about $75\%$ of the budget.
+  \item Switch to a large constant or cyclic learning rate and save weights $w_1, \dots, w_n$, e.g.\ at the end of every epoch or cycle.
+  \item Final weights: $w_{\text{SWA}} = \frac{1}{n} \sum_i w_i$. In practice this is a running average: $w_{\text{SWA}} \leftarrow \frac{n\, w_{\text{SWA}} + w}{n + 1}$.
+  \item \textbf{Recompute the BatchNorm statistics} with one pass over the training set: running mean/var were accumulated for other weights and do not correspond to the averaged ones.
+\end{enumerate}
+A close relative is an exponential moving average of the weights: $\hat w_t = \mu \hat w_{t-1} + (1 - \mu) w_t$.
+
+\textbf{Why it works.} SGD with a large learning rate does not converge to a point but ``wanders'' along the border of a wide basin with low loss. All $w_i$ lie in the same basin, so their mean (the centre of mass) is closer to its centre. The centre is a flatter region, and it generalizes better.
+
+\section{Learning rate schedulers}
+
+Let $\eta_t$ be the learning rate at step (or epoch) $t$.
+\begin{itemize}
+  \item \textbf{Constant:} $\eta_t = \eta_0$.
+  \item \textbf{Step LR:} piecewise constant,
+  \[
+  \eta_t = \begin{cases} \eta_0, & 0 < t \le t_0, \\ \eta_1, & t_0 < t \le t_1, \\ \dots \end{cases}
+  \qquad \eta_0 > \eta_1 > \dots
+  \]
+  \item \textbf{Exponential LR:} $\eta_t = \gamma\, \eta_{t-1}$, $\gamma < 1$.
+  \item \textbf{Cosine LR (cosine annealing):} $\eta_t = \eta_0 \cdot \frac12 \bigl(1 + \cos\frac{\pi t}{T}\bigr)$, $T$ is the number of epochs. It decays slowly at the beginning, fast in the middle and slowly again near $T$.
+  \item \textbf{Warmup:} during the first few epochs the learning rate grows linearly from $0$ to $\eta_0$, then follows a decaying schedule (e.g.\ cosine). At the beginning the weights are random, gradients are large and Adam's estimates $\hat v_t$ are computed from very few steps; a large step at this moment can destabilize training.
+  \item \textbf{Reduce LR on plateau:} the learning rate is piecewise constant, $\eta_j = \gamma \eta_{j-1}$, $\gamma < 1$, and it is reduced at the moment $t_j$ when the validation metric has not improved for $n$ epochs: $Q_{\text{valid}}^{t_j} \le Q_{\text{valid}}^{t_j - i}$ for all $i \in [1, n]$ (for a metric we maximize). Here $n$ is the number of epochs without change (\emph{patience}).
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=7cm, height=5cm, axis lines=left, xlabel={$t$},
+  xmin=0, xmax=100, ymin=0, ymax=1.1, xtick={0,100}, xticklabels={$0$,$T$}, ytick={1}, yticklabels={$\eta_0$},
+  legend style={draw=none, fill=white, font=\small, at={(1,1)}, anchor=north east}, legend cell align=left]
+  \addplot[black, thick, domain=0:100, samples=100] {0.5*(1+cos(deg(pi*x/100)))};
+  \addlegendentry{cosine}
+  \addplot[black, dashed, const plot] coordinates {(0,1) (30,1) (30,0.3) (60,0.3) (60,0.09) (100,0.09)};
+  \addlegendentry{step}
+  \addplot[black, dotted, thick, domain=0:100, samples=100] {0.96^x};
+  \addlegendentry{exponential}
+\end{axis}
+\end{tikzpicture}
+\quad
+\begin{tikzpicture}
+\begin{axis}[width=7cm, height=5cm, axis lines=left, xlabel={$t$},
+  xmin=0, xmax=100, ymin=0, ymax=1.1, xtick={0,100}, xticklabels={$0$,$T$}, ytick={1}, yticklabels={$\eta_0$}]
+  \addplot[black, thick, domain=0:10] {x/10};
+  \addplot[black, thick, domain=10:100, samples=100] {0.5*(1+cos(deg(pi*(x-10)/90)))};
+  \addplot[black, dotted] coordinates {(10,0) (10,1)};
+  \node[anchor=south west, font=\small] at (axis cs:11,0.02) {warmup};
+\end{axis}
+\end{tikzpicture}
+\caption{Left: cosine, step and exponential schedules. Right: linear warmup over the first few epochs followed by cosine decay.}
+\end{figure}
+
+\begin{thebibliography}{9}
+\bibitem{adam} D.~Kingma, J.~Ba. Adam: A Method for Stochastic Optimization. ICLR, 2015.
+\bibitem{adamw} I.~Loshchilov, F.~Hutter. Decoupled Weight Decay Regularization. ICLR, 2019.
+\bibitem{sam} P.~Foret et al. Sharpness-Aware Minimization for Efficiently Improving Generalization. ICLR, 2021.
+\bibitem{swa} P.~Izmailov et al. Averaging Weights Leads to Wider Optima and Better Generalization. UAI, 2018.
+\bibitem{cosine} I.~Loshchilov, F.~Hutter. SGDR: Stochastic Gradient Descent with Warm Restarts. ICLR, 2017.
+\end{thebibliography}
+
+\end{document}

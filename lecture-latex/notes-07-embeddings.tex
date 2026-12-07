@@ -1,0 +1,370 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,decorations.pathreplacing}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\softmax}{softmax}
+\newcommand{\tok}[1]{\ensuremath{\langle\mathrm{#1}\rangle}}
+
+\title{Deep Learning 1\\Lecture 7: Sequence Processing, Tokenization, Embeddings}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Processing pipeline}
+
+Most often a sequence means a text, but many other kinds of data have the same form: a video is a sequence of frames, audio is a sequence of pressure values, a time series is a sequence of measurements. Below we talk about texts. Compared to images, they bring two new problems.
+\begin{enumerate}
+  \item \textbf{Text is discrete.} An image is a tensor $H \times W \times C$ of numbers (e.g.\ \texttt{float32}), and the values of pixels can be compared: a brighter pixel has a larger value. A text is a sequence of symbols, and their codes (ASCII, Unicode) carry no meaning: the fact that the code of ``b'' is the code of ``a'' plus one says nothing about the language. We have to map text to continuous vectors ourselves.
+  \item \textbf{Variable length.} Images can be resized to a common size with interpolation, keeping the content. There is no such operation for texts: cutting a text loses meaning, and it is not clear how to ``stretch'' one.
+\end{enumerate}
+
+The standard pipeline is:
+\begin{enumerate}
+  \item \textbf{Sequence} $(w_1, \dots, w_T)$, e.g.\ characters or words of the text.
+  \item \textbf{Tokenization} $(t_1, \dots, t_L)$, $t_i \in \mathcal{V}$ for all $i$, where the \emph{vocabulary} $\mathcal{V}$ is a fixed finite set of tokens. Note that $L$ can be larger or smaller than $T$, depending on the tokenizer.
+  \item \textbf{Embeddings} $(v_1, \dots, v_L)$, $v_i \in \mathbb{R}^d$: every token is mapped to a vector of a fixed dimension $d$ (a hyperparameter).
+  \item \textbf{Model}, which takes the sequence of embeddings and solves the task.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, box/.style={draw, rounded corners, minimum height=8mm, align=center, inner sep=4pt}]
+  \node[box] (s) {Sequence\\$(w_1, \dots, w_T)$};
+  \node[box, right=8mm of s] (t) {Tokens\\$(t_1, \dots, t_L)$, $t_i \in \mathcal{V}$};
+  \node[box, right=8mm of t] (e) {Embeddings\\$(v_1, \dots, v_L)$, $v_i \in \mathbb{R}^d$};
+  \node[box, right=8mm of e] (m) {Model};
+  \draw[->] (s) -- (t);
+  \draw[->] (t) -- (e);
+  \draw[->] (e) -- (m);
+\end{tikzpicture}
+\caption{The sequence processing pipeline.}
+\end{figure}
+
+\section{Tokenization}
+
+\subsection{Character-level}
+
+Every character (including spaces and punctuation) is a separate token:
+\[
+\texttt{|l|o|w|e|r| |n|e|w|e|s|t|}
+\]
+\textbf{Pros:}
+\begin{enumerate}
+  \item very small vocabulary (an alphabet plus a few symbols);
+  \item easy to encode new words: any word consists of known characters.
+\end{enumerate}
+\textbf{Cons:}
+\begin{enumerate}
+  \item loses language structure: a single character means almost nothing, the model has to learn words from scratch;
+  \item too long sequences.
+\end{enumerate}
+
+\subsection{Word-level}
+
+Every word (and every punctuation mark) is a separate token:
+\[
+\texttt{|lower|newest|}
+\]
+\textbf{Pros:}
+\begin{enumerate}
+  \item preserves sentence structure: tokens already carry meaning;
+  \item shorter sequences.
+\end{enumerate}
+\textbf{Cons:}
+\begin{enumerate}
+  \item very large vocabulary, especially for languages with rich morphology (every form of a word is a separate token);
+  \item no tokens for new words.
+\end{enumerate}
+To handle words that are not in the vocabulary, a special token $\tok{UNK}$ (unknown) is introduced. Usually the vocabulary is limited to the $N - K$ most frequent words of the training corpus ($K$ is the number of special tokens), and all other words are replaced with $\tok{UNK}$.
+
+\subsection{Subword tokenization}
+
+Tokens are parts of words. This is a compromise between the two approaches above: frequent words become single tokens, rare words are split into several frequent pieces, and any word can still be encoded. Two main algorithms are BPE and Unigram.
+
+\paragraph{Byte-pair encoding (BPE).} Builds the vocabulary \emph{bottom up}:
+\begin{enumerate}
+  \item start with character-level tokenization; the current vocabulary $\mathcal{V}$ is the set of characters;
+  \item while $|\mathcal{V}| < \texttt{vocab\_size}$ (or until the frequency of the best pair becomes too small):
+  \begin{itemize}
+    \item find the most frequent pair of adjacent tokens in the corpus (the order matters);
+    \item merge these two tokens into one, add it to the vocabulary (old tokens are kept) and replace all occurrences of the pair in the corpus.
+  \end{itemize}
+\end{enumerate}
+To tokenize a new text, the learned merges are applied in the same order.
+
+\begin{example}
+Corpus: \texttt{low} $\times 5$, \texttt{lower} $\times 2$, \texttt{newest} $\times 6$, \texttt{widest} $\times 3$. Initial vocabulary: \{\texttt{d}, \texttt{e}, \texttt{i}, \texttt{l}, \texttt{n}, \texttt{o}, \texttt{r}, \texttt{s}, \texttt{t}, \texttt{w}\}, $|\mathcal{V}| = 10$. Pair frequencies are counted with word multiplicities.
+
+\begin{center}
+\small
+\begin{tabular}{clcl}
+\toprule
+step & merge & count & corpus after the merge \\
+\midrule
+1 & \texttt{e+s} & $6 + 3 = 9$ & \texttt{l o w}, \texttt{l o w e r}, \texttt{n e w es t}, \texttt{w i d es t} \\
+2 & \texttt{es+t} & $9$ & \texttt{l o w}, \texttt{l o w e r}, \texttt{n e w est}, \texttt{w i d est} \\
+3 & \texttt{l+o} & $5 + 2 = 7$ & \texttt{lo w}, \texttt{lo w e r}, \texttt{n e w est}, \texttt{w i d est} \\
+4 & \texttt{lo+w} & $7$ & \texttt{low}, \texttt{low e r}, \texttt{n e w est}, \texttt{w i d est} \\
+\bottomrule
+\end{tabular}
+\end{center}
+At step 1 the pair \texttt{s + t} also has count $9$; ties are broken arbitrarily. After four merges the vocabulary gets \texttt{es}, \texttt{est}, \texttt{lo}, \texttt{low}, and $|\mathcal{V}| = 14$. A new word \texttt{lowest} is tokenized as \texttt{low est}, though it never occurred in the corpus.
+\end{example}
+
+\paragraph{Unigram.} Gives better quality, but building the vocabulary is more difficult. It works \emph{top down}: start with a large vocabulary (e.g.\ all frequent substrings) and remove tokens from it.
+
+Let $f_i$ be the frequency of token $t^{(i)}$ in the corpus. The model assumes that tokens are independent:
+\[
+p\bigl(t^{(i)}\bigr) = p^{(i)} = \frac{f_i}{\sum_{j=1}^{|\mathcal{V}|} f_j}, \qquad
+p(t_1, \dots, t_L) = \prod_{j=1}^{L} p(t_j).
+\]
+A word can be split into tokens in many ways. The tokenization of a text is the split with the largest probability:
+\[
+p(t_1, \dots, t_L) \to \max \quad (\text{find the best split}),
+\]
+which is computed with dynamic programming (the Viterbi algorithm). For example, an unnatural split of a word into rare pieces gets a very small probability, while a split into frequent pieces gets a large one.
+
+Let $S_1, \dots, S_N$ be the corpus texts, $L_i$ the number of tokens in $S_i$ and $t_{ji}$ the $j$-th token of $S_i$ in its best split. The quality of the vocabulary is the negative log-likelihood of the corpus:
+\[
+\mathcal{L} = \sum_{i=1}^{N} \sum_{j=1}^{L_i} -\log p(t_{ji}) \to \min .
+\]
+We need a large vocabulary at the start. Then, while the vocabulary is too large: for every token $t^{(i)}$ compute the likelihood of the corpus with the vocabulary without this token, $p\bigl(t_1, \dots, \widehat{t^{(i)}}, \dots, t_L\bigr)$, and remove the token for which it stays maximal, i.e.\ the token whose removal hurts the least. (In practice a fixed fraction of the least useful tokens is removed at each step, and single characters are never removed, so every word can still be encoded.)
+
+\paragraph{Summary.}
+\begin{align*}
+\text{Bottom up:}&\quad \text{char-level} \to \text{BPE} \to \text{word-level}, \\
+\text{Top down:}&\quad \text{word-level} \to \text{Unigram} \to \text{char-level}.
+\end{align*}
+
+\section{Embeddings}
+
+After tokenization every token $t \in \mathcal{V}$ has to be mapped to a vector in $\mathbb{R}^d$. Embeddings can be trained together with the model for the target task (if there is a lot of data), or pre-trained on a large corpus and then reused. Below are classic methods of pre-training.
+
+\subsection{Word2Vec}
+
+Let $w_1, w_2, \dots$ be a text. For the \emph{central word} $w_j$, its \emph{context} is the set of words in a window of size $H$ around it:
+\[
+w_1 \;\underbrace{\bigl[\, w_2 \;\; w_3 \;\; \boxed{w_4} \;\; w_5 \;\; w_6 \,\bigr]}_{\text{context}}\; w_7 \;\dots \qquad w_4 \text{ is the central word}, \quad H = 2 .
+\]
+The idea (distributional hypothesis): words that occur in similar contexts have similar meanings.
+
+Take two matrices of embeddings ($|\mathcal{V}|$ is the vocabulary size, $d$ the embedding size):
+\[
+V \in \mathbb{R}^{|\mathcal{V}| \times d}, \qquad U \in \mathbb{R}^{d \times |\mathcal{V}|}.
+\]
+The $j$-th row $v_j$ of $V$ is the embedding of token $j$ as a central word, the $i$-th column $u_i$ of $U$ is its embedding as a context word. Both are initialized randomly. Similarity of two words is measured by the scalar product $v_j^\top u_i$.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.8]
+  \draw (0,0) rectangle (1.8,3.2);
+  \node at (0.9,2.0) {$V$};
+  \draw[thick] (0,0.9) -- (1.8,0.9);
+  \draw[thick] (0,1.05) -- (1.8,1.05);
+  \node[left] at (0,0.97) {$j$};
+  \node[left] at (0,2.4) {$|\mathcal{V}|$};
+  \node[below] at (0.9,0) {$d$};
+  \draw (3,1.4) rectangle (6.2,3.2);
+  \node at (4.8,2.4) {$U$};
+  \draw[thick] (3.6,1.4) -- (3.6,3.2);
+  \draw[thick] (3.75,1.4) -- (3.75,3.2);
+  \node[below] at (3.67,1.4) {$i$};
+  \node[below] at (5.0,1.4) {$|\mathcal{V}|$};
+  \node[right] at (6.2,2.3) {$d$};
+\end{tikzpicture}
+\caption{Central embedding $v_j$ is a row of $V$, context embedding $u_i$ is a column of $U$.}
+\end{figure}
+
+There are two types of problems to train them on.
+
+\paragraph{1) Continuous Bag of Words (CBOW).} Predict the central word from its context:
+\[
+p(w_4 \mid w_2, w_3, w_5, w_6).
+\]
+The context is represented by the sum of embeddings of its words,
+\[
+h = v_{j-H} + \dots + v_{j-1} + v_{j+1} + \dots + v_{j+H} \in \mathbb{R}^d,
+\]
+and
+\[
+p(w_j \mid w_{j-H}, \dots, w_{j-1}, w_{j+1}, \dots, w_{j+H})
+= \frac{\exp\bigl(h^\top u_j\bigr)}{\sum_{k=1}^{|\mathcal{V}|} \exp\bigl(h^\top u_k\bigr)}
+= \softmax\bigl(h^\top U\bigr)_j .
+\]
+Final loss for one window:
+\[
+-\log p(w_j \mid w_{j-H}, \dots, w_{j+H}) = -h^\top u_j + \log \sum_{k=1}^{|\mathcal{V}|} \exp\bigl(h^\top u_k\bigr).
+\]
+
+\paragraph{2) Skip-gram.} Predict the context from the central word:
+\[
+p(w_2, w_3, w_5, w_6 \mid w_4) = \prod_{i \in \{2, 3, 5, 6\}} p(w_i \mid w_4),
+\]
+where we assume that context words are independent given the central word. Each factor is
+\[
+p(w_i \mid w_j) = \frac{\exp\bigl(v_j^\top u_i\bigr)}{\sum_{k=1}^{|\mathcal{V}|} \exp\bigl(v_j^\top u_k\bigr)}, \qquad v_j, u_i \in \mathbb{R}^d .
+\]
+Sliding the window over the whole corpus, we collect pairs (central word $w_j$, context word $w_i$), and the final loss is
+\[
+-\sum_{\substack{w_j \text{ -- center} \\ w_i \text{ -- context}}} \log p(w_i \mid w_j) \to \min_{V, U}.
+\]
+This is the cross-entropy of a $|\mathcal{V}|$-class classification problem, where the object is $w_j$ and the right class is $w_i$.
+
+\subsection{Negative sampling}
+
+The denominator $\sum_{k=1}^{|\mathcal{V}|} \exp(v_j^\top u_k)$ is a sum over the whole vocabulary (tens or hundreds of thousands of words), and it has to be computed for every training pair. This is too expensive. So we go from multiclass to \textbf{binary classification}: given a context word $w_i$ and a central word $w_j$, answer the question ``do these words appear together?''
+\[
+p(w_i \text{ from context of } w_j) = \sigma\bigl(v_j^\top u_i\bigr),
+\qquad
+-\sum_{\substack{w_j \text{ -- center} \\ w_i \text{ -- context}}} \log \sigma\bigl(v_j^\top u_i\bigr) \to \min_{U, V}.
+\]
+This alone does not work: there are only positive pairs, so the trivial solution is to make all scalar products as large as possible, e.g.\ all embeddings equal and long. We also need negative examples. In \textbf{negative sampling}, random pairs of words $(w_j, w_i)$ are used as negatives (for a large corpus they almost never occur together):
+\[
+-\sum_{\substack{w_j \text{ -- center} \\ w_i \text{ -- context}}} \log \sigma\bigl(v_j^\top u_i\bigr)
+\;-\; \sum_{(w_j, w_i) \text{ -- negative pair}} \log\Bigl(1 - \sigma\bigl(v_j^\top u_i\bigr)\Bigr) \to \min_{U, V}.
+\]
+Each term costs $O(d)$ instead of $O(|\mathcal{V}| d)$. Usually there are several negatives per positive pair; in the original paper the negative word is sampled with probability proportional to $f^{3/4}$, where $f$ is its frequency.
+
+\paragraph{In PyTorch.} The matrices $V$ and $U$ are stored as \texttt{nn.Embedding} modules: a lookup table that maps the index of a token to its vector, $\texttt{emb}(i) = $ the $i$-th row of the weight matrix.
+
+\paragraph{Final embedding.} After training one can take
+\[
+1)\; V, \qquad 2)\; U^\top, \qquad 3)\; \tfrac{1}{2}\bigl(V + U^\top\bigr).
+\]
+
+\paragraph{CBOW vs skip-gram.} It is believed that CBOW gives better embeddings for frequent words, and skip-gram for rare ones.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=8cm, height=4.5cm, axis lines=left, xlabel={words sorted by frequency}, ylabel={frequency},
+  xtick=\empty, ytick=\empty, domain=1:20, samples=100, ymin=0, xmin=0, xmax=20]
+  \addplot[black, thick] {1/x};
+  \addplot[black, thick, domain=1:3, fill=gray!30] {1/x} \closedcycle;
+  \addplot[black, thick, domain=13:20, fill=gray!30] {1/x} \closedcycle;
+  \node at (axis cs:4.5,0.6) {CBOW};
+  \node at (axis cs:16.5,0.25) {skip-gram};
+\end{axis}
+\end{tikzpicture}
+\caption{Word frequencies have a long tail. CBOW works better on the head, skip-gram on the tail.}
+\end{figure}
+
+\paragraph{Arithmetic on Word2Vec embeddings.} Although the model only learns co-occurrence statistics, the embeddings capture semantics. For example,
+\[
+v_{\text{man}} - v_{\text{king}} \approx v_{\text{woman}} - v_{\text{queen}},
+\]
+so the nearest neighbour of $v_{\text{king}} - v_{\text{man}} + v_{\text{woman}}$ is $v_{\text{queen}}$. The main drawback of Word2Vec is that there is no embedding for a word that was not in the training vocabulary.
+
+\subsection{FastText}
+
+FastText is an extended skip-gram. Besides the word itself, every central word is represented by its character $n$-grams ($n = 3, \dots, 6$), with boundary symbols \texttt{<} and \texttt{>}. For example, for $n = 3$:
+\[
+\texttt{where} \;\to\; \{\texttt{<wh}, \texttt{whe}, \texttt{her}, \texttt{ere}, \texttt{re>}\} \cup \{\texttt{<where>}\}.
+\]
+Every $n$-gram $g$ has its own embedding $z_g$, and the embedding of the central word is the sum of the embeddings of its $n$-grams:
+\[
+v_w = \sum_{g \in \mathcal{G}(w)} z_g .
+\]
+Then the probabilities are computed exactly as in skip-gram (with negative sampling), using positive examples of skip-gram.
+\begin{itemize}
+  \item[$+$] \textbf{New words:} the sum of $n$-gram embeddings gives an embedding for a word that never occurred in the corpus.
+  \item[$+$] \textbf{Information exchange between words:} words that share $n$-grams (\texttt{newest}, \texttt{widest}) share parameters, which helps rare words and morphologically rich languages.
+\end{itemize}
+
+\subsection{GloVe}
+
+GloVe (Global Vectors) builds embeddings from the co-occurrence statistics of the whole corpus. First a sliding window goes over the corpus and counts $X_{ij}$, the number of times word $j$ occurred in the context of word $i$. Then the embeddings are fitted so that for pairs with $X_{ij} > 0$
+\[
+v_i^\top u_j + b_i + \tilde b_j \approx \log X_{ij},
+\]
+i.e.\ the scalar product together with biases approximates the logarithm of the number of co-occurrences. This is done by weighted least squares:
+\[
+\sum_{i, j \colon X_{ij} > 0} g(X_{ij}) \bigl(v_i^\top u_j + b_i + \tilde b_j - \log X_{ij}\bigr)^2 \to \min,
+\]
+where the weight $g$ grows with $X_{ij}$ and is capped for very frequent pairs.
+
+\begin{center}
+\begin{tabular}{lp{11cm}}
+\toprule
+Method & What it learns from \\
+\midrule
+Word2Vec & Separate windows. Skip-gram predicts neighbours from the central word, CBOW predicts the central word from its neighbours. \\
+GloVe & Counts collected over all windows of the corpus. If a pair occurred $500$ times, the model gets $X_{ij} = 500$. \\
+FastText & Predictions on windows, as Word2Vec, but the word vector includes embeddings of its character $n$-grams. So it can build a vector for a word that was not in the vocabulary. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Text CNN}
+
+A sequence of embeddings can be processed with \textbf{1D convolutions}. Stack the embeddings into a matrix $d \times L$: here $d$ is the number of \emph{channels} and $L$ is the \emph{spatial dimension}. A convolution with kernel size $k$ slides along the sequence and looks at $k$ consecutive tokens at once, covering all $d$ channels:
+\[
+d \times L \;\to\; d' \times L', \qquad \text{conv kernel: } k \times 1 \times d \times d',
+\]
+where $d'$ is the number of output channels and $L'$ depends on padding and stride, as in Lecture 4. This is exactly a 2D convolution with a $k \times 1$ kernel; in PyTorch it is \texttt{nn.Conv1d} with input $B \times C \times L$ instead of $B \times C \times H \times W$. Note that \texttt{nn.Embedding} returns $B \times L \times d$, so the last two dimensions have to be transposed.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.75]
+  \draw (0,0) rectangle (6,2.5);
+  \draw[thick] (0.8,0) rectangle (2.0,2.5);
+  \node at (1.4,1.25) {$k$};
+  \node[below] at (3,0) {$L$};
+  \node[left] at (0,1.25) {$d$};
+  \node at (3,-1.1) {one sequence};
+  \begin{scope}[shift={(8.5,0)}]
+    \draw (0,0) rectangle (6,2.5);
+    \foreach \y/\l in {2.0/4.2, 1.5/6, 1.0/2.8, 0.5/5.1} {
+      \draw (0,\y) -- (6,\y);
+      \fill[gray!40] (\l,\y) rectangle (6,\y+0.5);
+    }
+    \fill[gray!40] (3.3,0) rectangle (6,0.5);
+    \draw (0,0) rectangle (6,2.5);
+    \foreach \y in {0.5,1.0,1.5,2.0} \draw (0,\y) -- (6,\y);
+    \node[below] at (3,0) {$L_{\max}$};
+    \node[left] at (0,1.25) {$B$};
+    \node at (3,-1.1) {a batch; gray cells are $\tok{PAD}$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: a 1D convolution over a sequence of embeddings. Right: sequences of different length padded to a common length.}
+\end{figure}
+
+\paragraph{Variable length.} For training in batches all sequences in a batch must have the same length. They are padded to the length $L_{\max}$ of the longest sequence with a special padding token $\tok{PAD}$ (its embedding is usually the zero vector).
+
+\paragraph{Average pooling.} Before the classification head, the feature map $d' \times L'$ is usually averaged over the sequence dimension. Here the average must be taken only over the real positions, without padding: if sequence $b$ has length $L_b$, then
+\[
+\bar h_b = \frac{1}{L_b} \sum_{t=1}^{L_b} h_{b, t},
+\]
+and not $\frac{1}{L_{\max}} \sum_{t=1}^{L_{\max}} h_{b, t}$; otherwise the result depends on how much padding the batch has. In practice this is done with a binary mask $m_{b,t} = [t \le L_b]$: $\bar h_b = \sum_t m_{b,t} h_{b,t} / \sum_t m_{b,t}$.
+
+\begin{thebibliography}{9}
+\bibitem{bpe} R.~Sennrich, B.~Haddow, A.~Birch. Neural Machine Translation of Rare Words with Subword Units. ACL, 2016.
+\bibitem{unigram} T.~Kudo. Subword Regularization: Improving Neural Network Translation Models with Multiple Subword Candidates. ACL, 2018.
+\bibitem{w2v} T.~Mikolov et al. Efficient Estimation of Word Representations in Vector Space. 2013.
+\bibitem{w2vneg} T.~Mikolov et al. Distributed Representations of Words and Phrases and their Compositionality. NeurIPS, 2013.
+\bibitem{fasttext} P.~Bojanowski et al. Enriching Word Vectors with Subword Information. TACL, 2017.
+\bibitem{glove} J.~Pennington, R.~Socher, C.~Manning. GloVe: Global Vectors for Word Representation. EMNLP, 2014.
+\bibitem{textcnn} Y.~Kim. Convolutional Neural Networks for Sentence Classification. EMNLP, 2014.
+\end{thebibliography}
+
+\end{document}

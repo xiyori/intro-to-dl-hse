@@ -1,0 +1,255 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\softmax}{softmax}
+\DeclareMathOperator{\LSE}{logsumexp}
+\DeclareMathOperator*{\argmax}{arg\,max}
+
+\title{Deep Learning 1\\Lecture 2: Cross-Entropy Loss, Dropout, Batch Normalization}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Multiclass classification}
+
+Our goal is to solve the multiclass classification problem: $y_i \in \{1, \dots, K\}$ are classes, and we would like to minimize the error rate
+\[
+\frac{1}{\ell} \sum_{i=1}^{\ell} \bigl[a(x_i) \neq y_i\bigr] \to \min_a .
+\]
+This functional is piecewise constant in the parameters, so its gradient is zero almost everywhere and it cannot be optimized directly. Instead, the network will output a vector of class probabilities
+\[
+p = \begin{pmatrix} \mathbb{P}(\hat y = 1) \\ \vdots \\ \mathbb{P}(\hat y = K) \end{pmatrix}, \qquad p = \{p_k\}_{k=1}^{K},
+\]
+which must satisfy
+\[
+1.\; p_k \ge 0, \qquad 2.\; \sum_{k=1}^{K} p_k = 1 .
+\]
+The last layer of an MLP, however, outputs an arbitrary real vector:
+\[
+z_j = \sigma(W_j z_{j-1} + b_j), \quad \dots, \quad z_n = W_n z_{n-1} + b_n, \qquad z_n \in \mathbb{R}^{d_n}, \; d_n = K.
+\]
+In short, we want to turn a vector of arbitrary numbers into a vector of probabilities. This is done by softmax.
+
+\section{Softmax as the maximum entropy distribution}
+
+Softmax is not an ad hoc choice: it is the solution of a maximum entropy problem. We look for the conditional distribution $p_k = \mathbb{P}[y = k \mid x]$ with the largest entropy
+\[
+H(y \mid x) = -\sum_{k=1}^{K} \mathbb{P}[y = k \mid x] \ln \mathbb{P}[y = k \mid x]
+\]
+(i.e.\ the one that makes the fewest extra assumptions) subject to two constraints:
+\begin{enumerate}
+  \item it is a distribution: $\sum_{k=1}^{K} p_k = 1$;
+  \item it agrees with the data. Let $f(x, k) \in \mathbb{R}^d$ be features of the pair ``object, candidate class''; stacking them, $f(x, [1, \dots, K]) \in \mathbb{R}^{K \times d}$. We want the mean feature vector under the model to match the real one:
+  \[
+  \sum_{k=1}^{K} p_k f(x, k) = \mathbb{E}\bigl[f(x, k) \mid x\bigr].
+  \]
+  The true probabilities $\mathbb{P}[y = k \mid x]$ are unknown, but the expectation on the right can be estimated from data.
+\end{enumerate}
+
+The Lagrangian (with multipliers $\lambda \in \mathbb{R}$, $\mu \in \mathbb{R}^d$) is
+\[
+\mathcal{L}(p, \lambda, \mu) = -\sum_{k=1}^{K} p_k \ln p_k + \lambda \Bigl( \sum_{k=1}^{K} p_k - 1 \Bigr) + \mu^\top \Bigl( \sum_{k=1}^{K} p_k f(x, k) - \mathbb{E}\bigl[f(x, k) \mid x\bigr] \Bigr).
+\]
+Setting the derivative to zero,
+\[
+\frac{\partial \mathcal{L}}{\partial p_k} = -\ln p_k - 1 + \lambda + \mu^\top f(x, k) = 0
+\quad\Longrightarrow\quad
+p_k = \frac{\exp\bigl(\mu^\top f(x, k)\bigr)}{\exp(1 - \lambda)} .
+\]
+The constant $\exp(1 - \lambda)$ is found from the normalization constraint:
+\[
+Z(x) := \exp(1 - \lambda) = \sum_{j=1}^{K} \exp\bigl(\mu^\top f(x, j)\bigr) = \sum_{j=1}^{K} e^{z_j},
+\qquad z_j := \mu^\top f(x, j) \text{ are called \emph{logits}}.
+\]
+Therefore
+\[
+p_k = \frac{e^{z_k}}{\sum_{j=1}^{K} e^{z_j}} = \softmax(z)_k .
+\]
+The entropy is strictly concave and the constraints are linear, so this stationary point is the unique maximum. Positivity $p_k > 0$ holds automatically.
+
+Properties of softmax:
+\begin{itemize}
+  \item \textbf{Monotone:} for all $i, j$: $z_i > z_j \Rightarrow p_i > p_j$. The predicted class $\argmax_k p_k = \argmax_k z_k$.
+  \item \textbf{Shift invariant:} $\softmax(z + c\mathbf{1}) = \softmax(z)$, since $e^{c}$ cancels.
+  \item \textbf{Smoothed argmax:} the largest logit gets the largest probability, but all classes get a non-zero share and the map is differentiable. With a temperature, $\softmax(z / T) \to$ one-hot of $\argmax z$ as $T \to 0$.
+\end{itemize}
+In a network, the last linear layer plays the role of $\mu^\top f(x, k)$: the previous layers learn the features, and $z = z_n$ are the logits.
+
+\section{Loss function: negative log-likelihood}
+
+Now we need a loss that tells how close the predicted probability vector is to the target. Use maximum likelihood estimation (MLE). The model says $\mathbb{P}(y \mid x) = p_y$. For one object with target $y \in \{1, \dots, K\}$:
+\[
+-\sum_{k=1}^{K} [k = y] \log p_k = -\log p_y \to \min_{W, b}.
+\]
+This is the cross-entropy between the true distribution (one-hot vector $q = (0, \dots, 0, 1, 0, \dots, 0)^\top$ with $1$ at position $y$) and the model distribution $p$:
+\[
+H(q, p) = -\sum_{k} q_k \log p_k = H(q) + \mathrm{KL}(q \,\|\, p),
+\]
+a measure of discrepancy between distributions. For the whole training set $\{(x_i, y_i)\}_{i=1}^{\ell}$:
+\[
+-\sum_{i=1}^{\ell} \sum_{k=1}^{K} [k = y_i] \log p_k^{(i)} = -\sum_{i=1}^{\ell} \log p_{y_i}^{(i)} \to \min_{W, b}
+\quad\Longleftrightarrow\quad
+\prod_{i=1}^{\ell} p_{y_i}^{(i)} \to \max,
+\]
+which is exactly MLE. This loss is called the \emph{negative log-likelihood} (NLL); it generalizes the error rate.
+
+\paragraph{Gradient with respect to logits.} With $p = \softmax(z)$,
+\[
+-\log p_y = -z_y + \log \sum_j e^{z_j}
+\quad\Longrightarrow\quad
+\frac{\partial (-\log p_y)}{\partial z_k} = -[k = y] + \frac{e^{z_k}}{\sum_j e^{z_j}} = p_k - [k = y].
+\]
+So the gradient is simply ``predicted minus target'', bounded in $[-1, 1]$.
+
+\paragraph{In PyTorch.} \texttt{NLLLoss} expects log-probabilities, and minimizing $\texttt{NLLLoss}(\log \softmax(z), y)$ is the same as MLE. \texttt{CrossEntropyLoss(z, y)} takes \emph{logits} and does both steps together. It is better to do them together for numerical reasons.
+
+\subsection{Numerical stability: log-sum-exp}
+
+Computing $\log \softmax$ naively is dangerous: for $z = (1000, 0)$ the value $e^{1000}$ overflows (in float32 already $e^{89} > 3.4 \cdot 10^{38}$). Rewrite
+\[
+\log \softmax(z)_i = \log \frac{e^{z_i}}{\sum_j e^{z_j}} = \log e^{z_i} - \log \sum_j e^{z_j} = z_i - \LSE(z).
+\]
+For any $m$,
+\[
+\LSE(z) = \log \sum_j e^{z_j} = \log \Bigl( e^{m} \sum_j e^{z_j - m} \Bigr) = m + \log \sum_j e^{z_j - m}.
+\]
+Take $m = \max_k z_k$: then all exponents $z_j - m \le 0$, nothing overflows, and the largest term equals $1$, so the sum is at least $1$ and the logarithm is well defined. Equivalently,
+\[
+\log \softmax(z)_i = \log \frac{\exp(z_i - \max_k z_k)}{\sum_j \exp(z_j - \max_k z_k)} .
+\]
+
+\section{Universal approximation theorem}
+
+The theoretical justification of neural networks is the universal approximation theorem (Cybenko, 1989). The target $f$ is assumed continuous; this is the class of functions we will approximate with a network. The activation is \emph{sigmoidal}:
+\[
+\lim_{x \to -\infty} \sigma(x) = 0, \qquad \lim_{x \to +\infty} \sigma(x) = 1 .
+\]
+
+\begin{theorem}[Cybenko, 1989]
+Let $\sigma$ be a continuous sigmoidal function. Then for every $\varepsilon > 0$ and every $f \in C([0, 1]^d)$, $f\colon \mathbb{R}^d \to \mathbb{R}$, there exist $n \in \mathbb{N}$ (the width of the layer), $\{w_i\}_{i=1}^n$ with $w_i \in \mathbb{R}^d$, $\{b_i\}_{i=1}^n$, $v \in \mathbb{R}^n$ and $A \in \mathbb{R}$ such that
+\[
+g(x) = \sum_{i=1}^{n} v_i\, \sigma(w_i^\top x + b_i) + A
+\qquad\text{satisfies}\qquad
+\sup_{x \in [0, 1]^d} |f(x) - g(x)| < \varepsilon .
+\]
+\end{theorem}
+
+That is, an MLP with one hidden layer ($W \in \mathbb{R}^{n \times d}$, $b$, then a linear output layer with weights $v$ and bias $A$) is enough to approximate any function from this class.
+
+\begin{remark}
+The theorem only states existence. It says nothing about how large $n$ must be (it can be exponential in $d$) or whether gradient descent will find such weights. Later results extended it to any continuous non-polynomial activation, including ReLU (Leshno et al., 1993). In practice depth is much more parameter-efficient than width.
+\end{remark}
+
+\section{Regularization}
+
+Regularization is any restriction on the weights or on the training procedure that reduces overfitting.
+
+\subsection{Dropout}
+
+Let $Z_k \in \mathbb{R}^{B \times d_k}$ be the activations of layer $k$ ($B$ is the batch size, $d_k$ the hidden size). Sample a random mask
+\[
+M \in \{0, 1\}^{B \times d_k}, \qquad M_{ij} \sim \mathrm{Bern}(1 - p) \text{ independently},
+\]
+where $p$ is the probability to drop a neuron. Then
+\[
+\text{training mode:}\quad Z_{k+1} = \frac{1}{1 - p}\, M \odot Z_k, \qquad\qquad
+\text{eval (inference) mode:}\quad Z_{k+1} = Z_k,
+\]
+where $\odot$ is elementwise multiplication. The factor $\frac{1}{1-p}$ keeps the expectation unchanged:
+\[
+\mathbb{E}\, Z_{k+1} = \frac{1}{1-p}\, \mathbb{E}[M] \odot Z_k = \frac{1-p}{1-p}\, Z_k = Z_k,
+\]
+so at inference we can simply turn dropout off. Intuitively, a neuron cannot rely on specific other neurons being present, so features become more robust; dropout can also be viewed as training an ensemble of $2^{d_k}$ subnetworks with shared weights.
+
+\subsection{Batch Normalization}
+
+Ioffe and Szegedy (2015) argued that training is hard because the distribution of each layer's inputs changes during training as the previous layers change (\emph{internal covariate shift}), and proposed to normalize layer inputs as \emph{part of the model architecture}, using statistics of each training mini-batch. Whatever the true reason, BatchNorm allows much higher learning rates, makes training less sensitive to initialization, gives better gradient flow and acts as a regularizer.
+
+The goal is to make every feature have mean $0$ and standard deviation $1$. Let $Z_k \in \mathbb{R}^{B \times d_k}$ with rows $z_k^{i}$. Compute per-feature statistics $\mu, \sigma^2 \in \mathbb{R}^{d_k}$:
+\[
+\mu = \frac{1}{B} \sum_{i=1}^{B} z_k^{i}, \qquad
+\sigma^2 = \frac{1}{B} \sum_{i=1}^{B} \bigl(z_k^{i} - \mu\bigr)^2 \quad (\text{biased estimate!}).
+\]
+Normalize and apply a learnable affine transformation:
+\[
+\alpha_k = \frac{Z_k - \mu}{\sqrt{\sigma^2 + \varepsilon}}, \qquad
+Z_{k+1} = \alpha_k \odot w + b, \qquad w, b \in \mathbb{R}^{d_k}.
+\]
+The parameters $w, b$ let the network undo the normalization if it is useful (e.g.\ $w = \sqrt{\sigma^2 + \varepsilon}$, $b = \mu$ gives the identity). Gradients flow through $\mu$ and $\sigma^2$ as well, since they are functions of the batch.
+
+\paragraph{Inference.} At inference there may be a single object, so batch statistics are not available. During training we accumulate running statistics with momentum $m \approx 0.1$:
+\begin{align*}
+\texttt{running\_mean} &\leftarrow (1 - m)\cdot\texttt{running\_mean} + m \cdot \mu, \\
+\texttt{running\_var} &\leftarrow (1 - m)\cdot\texttt{running\_var} + m \cdot \frac{B}{B-1}\,\sigma^2,
+\end{align*}
+and in eval mode use
+\[
+\alpha_k = \frac{Z_k - \texttt{running\_mean}}{\sqrt{\texttt{running\_var} + \varepsilon}} .
+\]
+
+\begin{remark}[Where do these formulas come from?]
+The original paper (Algorithm~2) uses population statistics for inference: $\mathbb{E}[x] = \mathbb{E}_{\mathcal{B}}[\mu_{\mathcal{B}}]$ and $\mathrm{Var}[x] = \frac{B}{B-1}\, \mathbb{E}_{\mathcal{B}}[\sigma^2_{\mathcal{B}}]$, averaged over many mini-batches $\mathcal{B}$ of size $B$. The factor $\frac{B}{B-1}$ turns the biased batch variance into an unbiased one; it is applied only to the variance. Frameworks such as PyTorch replace the average over batches by the exponential moving average above (\texttt{momentum=0.1} in \texttt{nn.BatchNorm1d}).
+\end{remark}
+
+\begin{remark}
+Since the layer behaves differently in training and inference (as does dropout), one must switch the model with \texttt{model.train()} / \texttt{model.eval()}. For convolutional layers (Lecture 4), statistics are computed per channel over the batch and both spatial dimensions.
+\end{remark}
+
+\section{Regularization for classification}
+
+\subsection{Label smoothing}
+
+The target $y = (0, \dots, 0, 1, 0, \dots, 0)$ has $1$ at position $y_{\text{true}}$. With a one-hot target, the cross-entropy is minimized only in the limit $z_{y_{\text{true}}} - z_k \to \infty$, so the network is pushed to grow its logits without bound and becomes overconfident. Label smoothing replaces the target by
+\[
+\hat y = \frac{y + \alpha}{1 + K\alpha}, \qquad K \text{ is the number of classes}.
+\]
+Its coordinates sum to $\frac{1 + K\alpha}{1 + K\alpha} = 1$, and it has the form
+\[
+\hat y = (\alpha', \dots, \alpha', 1 - \beta, \alpha', \dots, \alpha'), \qquad
+\alpha' = \frac{\alpha}{1 + K\alpha}, \quad 1 - \beta = \frac{1 + \alpha}{1 + K\alpha}, \quad \beta = (K-1)\alpha'.
+\]
+PyTorch (\texttt{CrossEntropyLoss(label\_smoothing=$\varepsilon$)}) uses the equivalent form $\hat y = (1 - \varepsilon)\, y + \frac{\varepsilon}{K}$ with $\varepsilon = \frac{K\alpha}{1 + K\alpha}$.
+
+\subsection{Mixup}
+
+Take two training objects: inputs $x_1, x_2$, answers (one-hot) $y_1, y_2$. Sample $\lambda \in [0, 1]$ (usually $\lambda \sim \mathrm{Beta}(a, a)$) and
+\[
+\text{feed as input:}\quad \tilde x = \lambda x_1 + (1 - \lambda) x_2, \qquad
+\text{want as output:}\quad \tilde y = \lambda y_1 + (1 - \lambda) y_2 .
+\]
+The loss is the cross-entropy between $\tilde y$ and $\softmax(z)$, where $z$ are the logits for $\tilde x$. By linearity of the cross-entropy in the target,
+\[
+H\bigl(\tilde y, p\bigr) = \lambda\, H(y_1, p) + (1 - \lambda)\, H(y_2, p).
+\]
+Mixup makes the network behave linearly between training examples and reduces overconfidence.
+
+\begin{thebibliography}{9}
+\bibitem{cybenko} G.~Cybenko. Approximation by Superpositions of a Sigmoidal Function. Mathematics of Control, Signals and Systems, 1989.
+\bibitem{leshno} M.~Leshno, V.~Lin, A.~Pinkus, S.~Schocken. Multilayer feedforward networks with a nonpolynomial activation function can approximate any function. Neural Networks, 1993.
+\bibitem{dropout} N.~Srivastava et al. Dropout: A Simple Way to Prevent Neural Networks from Overfitting. JMLR, 2014.
+\bibitem{bn} S.~Ioffe, C.~Szegedy. Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift. ICML, 2015.
+\bibitem{ls} C.~Szegedy et al. Rethinking the Inception Architecture for Computer Vision. CVPR, 2016.
+\bibitem{mixup} H.~Zhang et al. mixup: Beyond Empirical Risk Minimization. ICLR, 2018.
+\end{thebibliography}
+
+\end{document}

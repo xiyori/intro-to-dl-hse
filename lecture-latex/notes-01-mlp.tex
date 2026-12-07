@@ -1,0 +1,392 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+
+\title{Deep Learning 1\\Lecture 1: Backpropagation, Fully-Connected Networks}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Problem setup}
+
+We are given a training set $\{(x_i, y_i)\}_{i=1}^{\ell}$, where $x_i \in \mathbb{R}^d$ are objects and $y_i$ are targets. A model is a parametric function $f(x, w)$ with parameters $w \in \mathcal{W}$. The simplest example is a linear model
+\[
+a(x) = w_1 x_1 + \dots + w_d x_d = \langle w, x \rangle = w^\top x, \qquad w \in \mathbb{R}^d.
+\]
+A loss function $L(\hat y, y)$ measures how bad a prediction $\hat y$ is for the target $y$. Training means minimizing the empirical risk
+\[
+\mathcal{L}(w) = \frac{1}{\ell} \sum_{i=1}^{\ell} L\bigl(f(x_i, w), y_i\bigr) \to \min_{w}.
+\]
+In deep learning this is done with gradient methods, so we require both $f$ and $L$ to be differentiable (at least almost everywhere) and we need an efficient way to compute $\nabla_w \mathcal{L}$. This is what backpropagation does.
+
+\section{Fully-connected networks}
+
+\subsection{Stacking linear layers is not enough}
+
+A linear layer maps $x \in \mathbb{R}^d$ to
+\[
+z_1 = W_1 x + b_1, \qquad W_1 \in \mathbb{R}^{d_1 \times d}, \; b_1 \in \mathbb{R}^{d_1},
+\]
+i.e.\ it is $d_1$ linear models at once (one per row of $W_1$). Stack $n$ such layers:
+\[
+z_2 = W_2 z_1 + b_2, \quad \dots, \quad z_n = W_n z_{n-1} + b_n .
+\]
+Substituting one into another,
+\[
+z_n = \underbrace{W_n \cdots W_2 W_1}_{W \in \mathbb{R}^{d_n \times d}} x + \underbrace{\sum_{k=1}^{n} W_n \cdots W_{k+1} b_k}_{b \in \mathbb{R}^{d_n}} .
+\]
+So the whole stack is still a single linear map $z_n = Wx + b$: depth adds nothing.
+
+\subsection{Activation functions and dense layers}
+
+To break linearity, an \emph{activation function} $\sigma(\cdot)\colon \mathbb{R} \to \mathbb{R}$ is applied elementwise after every layer. It must be
+\begin{itemize}
+  \item non-linear (otherwise the argument above applies);
+  \item differentiable (otherwise we cannot use gradient methods).
+\end{itemize}
+A \emph{dense} (a.k.a.\ \emph{linear}, \emph{fully-connected}, \emph{fc}) layer is
+\[
+z_i = \sigma\bigl(W_i z_{i-1} + b_i\bigr),
+\]
+where $W_i, b_i$ are trainable parameters. Every output coordinate depends on every input coordinate, hence ``fully-connected''. A network built from such layers is called a \emph{fully-connected network} (FCN) or a \emph{multi-layer perceptron} (MLP).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  neuron/.style={circle,draw,minimum size=6mm,inner sep=0pt},
+  >=Stealth, x=2.4cm, y=0.9cm]
+  \foreach \i in {1,...,4} \node[neuron] (x\i) at (0,-\i) {};
+  \foreach \i in {1,...,5} \node[neuron] (h\i) at (1,-\i+0.5) {};
+  \foreach \i in {1,...,3} \node[neuron] (o\i) at (2,-\i-0.5) {};
+  \foreach \i in {1,...,4} \foreach \j in {1,...,5} \draw[->,gray] (x\i) -- (h\j);
+  \foreach \i in {1,...,5} \foreach \j in {1,...,3} \draw[->,gray] (h\i) -- (o\j);
+  \node at (0,-5.2) {$x \in \mathbb{R}^{d}$};
+  \node at (1,-5.2) {$z_1 \in \mathbb{R}^{d_1}$};
+  \node at (2,-5.2) {$z_2 \in \mathbb{R}^{d_2}$};
+\end{tikzpicture}
+\caption{An MLP with one hidden layer. Every arrow is one entry of a weight matrix.}
+\end{figure}
+
+\section{Backpropagation}
+
+\subsection{Chain rule}
+
+For a composition of one-dimensional functions,
+\[
+\frac{d}{dx} f\bigl(g(x)\bigr) = \frac{df}{dg} \cdot \frac{dg}{dx}.
+\]
+If $f$ depends on $x$ through several intermediate functions,
+\[
+\frac{d}{dx} f\bigl(g_1(x), \dots, g_n(x)\bigr) = \sum_{i=1}^{n} \underbrace{\frac{\partial f}{\partial g_i}}_{D_i f} \cdot \frac{dg_i}{dx},
+\]
+where $D_i f$ is the partial derivative of $f$ with respect to its $i$-th argument. In words: the derivative is a sum over all paths from $x$ to $f$.
+
+\subsection{Analytic vs.\ numeric derivatives}
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+analytic (symbolic) & numeric \\
+\midrule
+$(x^2)' = 2x$ (a formula) & $(x^2)'\big|_{x_0} = 2x_0$ (a number) \\
+\bottomrule
+\end{tabular}
+\end{center}
+Backpropagation is a \emph{numeric} method: it never builds a formula for the derivative, it computes the value of the gradient at the current point, reusing intermediate values from the forward pass.
+
+\subsection{Computational graph: an example}
+
+Consider
+\[
+f(x_1, x_2, x_3) = x_1^2 \,(x_2 x_3 - 2 x_1^2), \qquad x = (1, 2, 3).
+\]
+Split it into elementary operations:
+\[
+z_1 = x_1^2, \quad z_2 = x_2 x_3, \quad z_3 = 2 z_1, \quad z_4 = z_2 - z_3, \quad y = z_1 z_4 .
+\]
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node/.style={circle,draw,minimum size=9mm,inner sep=0pt},
+  >=Stealth, x=2.3cm, y=1.3cm]
+  \node[node] (x1) at (0,0)  {$x_1$};
+  \node[node] (x2) at (0,-1.3) {$x_2$};
+  \node[node] (x3) at (0,-2.4) {$x_3$};
+  \node[node] (z1) at (1,0)  {$z_1$};
+  \node[node] (z2) at (1,-1.85) {$z_2$};
+  \node[node] (z3) at (2,0)  {$z_3$};
+  \node[node] (z4) at (3,-0.9) {$z_4$};
+  \node[node] (y)  at (4,-0.9) {$y$};
+  \draw[->] (x1) -- node[above]{$(\cdot)^2$} (z1);
+  \draw[->] (x2) -- (z2);
+  \draw[->] (x3) -- node[below]{$\times$} (z2);
+  \draw[->] (z1) -- node[above]{$\cdot 2$} (z3);
+  \draw[->] (z3) -- (z4);
+  \draw[->] (z2) -- node[below]{$-$} (z4);
+  \draw[->] (z4) -- node[below]{$\times$} (y);
+  \draw[->] (z1) to[bend left=35] (y);
+  % forward values
+  \node[above left=0pt of x1] {\small $1$};
+  \node[above left=0pt of x2] {\small $2$};
+  \node[above left=0pt of x3] {\small $3$};
+  \node[below=1pt of z1] {\small $1$};
+  \node[below right=0pt of z2] {\small $6$};
+  \node[below=1pt of z3] {\small $2$};
+  \node[below=1pt of z4] {\small $4$};
+  \node[below=1pt of y] {\small $4$};
+\end{tikzpicture}
+\caption{Computational graph of $f$. Small numbers are values computed on the forward pass.}
+\end{figure}
+
+\paragraph{Forward pass.} Go from inputs to output and store every intermediate value:
+\[
+z_1 = 1, \quad z_2 = 6, \quad z_3 = 2, \quad z_4 = 4, \quad y = 4.
+\]
+
+\paragraph{Backward pass.} Go from the output to the inputs. For every node we compute $\frac{dy}{d(\text{node})}$ using the already computed derivatives of its children:
+\begin{align*}
+\frac{dy}{dy} &= 1, \\
+\frac{dy}{dz_4} &= \frac{dy}{dy} \cdot \frac{\partial y}{\partial z_4} = 1 \cdot z_1 = 1, \\
+\frac{dy}{dz_3} &= \frac{dy}{dz_4} \cdot \frac{\partial z_4}{\partial z_3} = 1 \cdot (-1) = -1, \\
+\frac{dy}{dz_2} &= \frac{dy}{dz_4} \cdot \frac{\partial z_4}{\partial z_2} = 1 \cdot 1 = 1, \\
+\frac{dy}{dz_1} &= \frac{dy}{dz_3} \cdot \frac{\partial z_3}{\partial z_1} + \frac{dy}{dy} \cdot \frac{\partial y}{\partial z_1} = (-1) \cdot 2 + z_4 = -2 + 4 = 2, \\
+\frac{dy}{dx_1} &= \frac{dy}{dz_1} \cdot \frac{dz_1}{dx_1} = 2 \cdot 2x_1 = 4, \\
+\frac{dy}{dx_2} &= \frac{dy}{dz_2} \cdot \frac{\partial z_2}{\partial x_2} = 1 \cdot x_3 = 3, \\
+\frac{dy}{dx_3} &= \frac{dy}{dz_2} \cdot \frac{\partial z_2}{\partial x_3} = 1 \cdot x_2 = 2 .
+\end{align*}
+Note that $z_1$ has two outgoing edges (to $z_3$ and to $y$), so its derivative is a sum of two terms, exactly as in the multivariate chain rule. Hence
+\[
+\nabla f(1, 2, 3) = (4, 3, 2)^\top .
+\]
+Check against the analytic gradient: $\partial_{x_1} f = 2x_1 x_2 x_3 - 8x_1^3 = 12 - 8 = 4$, $\partial_{x_2} f = x_1^2 x_3 = 3$, $\partial_{x_3} f = x_1^2 x_2 = 2$.
+
+\subsection{Backpropagation in a neural network}
+
+A network is a chain of layers, each with its own parameters:
+\[
+z_1 = f_1(x, w_1), \quad z_2 = f_2(z_1, w_2), \quad \dots, \quad z_n = f_n(z_{n-1}, w_n),
+\]
+\[
+\hat y = g(z_n), \qquad l = L(\hat y, y).
+\]
+Here $g$ is the output transformation (e.g.\ softmax, see Lecture 2); it is usually different from the hidden activation functions. The loss $L$ is differentiable.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node/.style={circle,draw,minimum size=8mm,inner sep=0pt},
+  >=Stealth, x=1.6cm, y=1.1cm]
+  \node[node] (x)  at (0,0) {$x$};
+  \node[node] (z1) at (1,0) {$z_1$};
+  \node[node] (z2) at (2,0) {$z_2$};
+  \node (dots) at (3,0) {$\cdots$};
+  \node[node] (zn) at (4,0) {$z_n$};
+  \node[node] (yh) at (5,0) {$\hat y$};
+  \node[node] (l)  at (6,0) {$l$};
+  \node[node] (w1) at (1,1.2) {$w_1$};
+  \node[node] (w2) at (2,1.2) {$w_2$};
+  \node[node] (wn) at (4,1.2) {$w_n$};
+  \node[node] (y)  at (6,1.2) {$y$};
+  \draw[->] (x) -- node[below]{$f_1$} (z1);
+  \draw[->] (z1) -- node[below]{$f_2$} (z2);
+  \draw[->] (z2) -- (dots);
+  \draw[->] (dots) -- node[below]{$f_n$} (zn);
+  \draw[->] (zn) -- node[below]{$g$} (yh);
+  \draw[->] (yh) -- node[below]{$L$} (l);
+  \draw[->] (w1) -- (z1);
+  \draw[->] (w2) -- (z2);
+  \draw[->] (wn) -- (zn);
+  \draw[->] (y) -- (l);
+\end{tikzpicture}
+\end{figure}
+
+We need $\frac{\partial l}{\partial w_k}$ for all $k$. The derivative with respect to the input, $\frac{\partial l}{\partial x}$, is usually not needed (an exception is adversarial attacks, Lecture 13). Going backwards,
+\[
+\frac{\partial l}{\partial z_n} = \frac{\partial l}{\partial \hat y}\,\frac{\partial \hat y}{\partial z_n}, \qquad
+\frac{\partial l}{\partial z_{k-1}} = \frac{\partial l}{\partial z_k}\,\frac{\partial z_k}{\partial z_{k-1}}, \qquad
+\frac{\partial l}{\partial w_k} = \frac{\partial l}{\partial z_k}\,\frac{\partial z_k}{\partial w_k}.
+\]
+Each layer only needs to know (a) its own input saved on the forward pass and (b) the gradient $\frac{\partial l}{\partial z_k}$ coming from above. That is why backpropagation costs roughly the same as one forward pass.
+
+\begin{example}[linear layer]
+Let $z = Wx + b$, $W \in \mathbb{R}^{m \times d}$, and let $g = \frac{\partial l}{\partial z} \in \mathbb{R}^m$ be given (as a column). Since $z_i = \sum_j W_{ij} x_j + b_i$,
+\[
+\frac{\partial l}{\partial W_{ij}} = g_i x_j, \qquad \frac{\partial l}{\partial b_i} = g_i, \qquad \frac{\partial l}{\partial x_j} = \sum_i g_i W_{ij},
+\]
+that is,
+\[
+\frac{\partial l}{\partial W} = g\,x^\top, \qquad \frac{\partial l}{\partial b} = g, \qquad \frac{\partial l}{\partial x} = W^\top g .
+\]
+\end{example}
+
+\section{Alternatives to backpropagation}
+
+\subsection{Historic approaches}
+
+\paragraph{Evolutionary algorithms (1950s).} Flatten all weights of the network into one vector $\theta \in \mathbb{R}^n$ (the ``genome''). The fitness of an individual is $-\mathcal{L}(\theta)$ (or the reward in RL). Then run the usual evolutionary loop: population of vectors $\to$ evaluate each by running the network $\to$ select the best $\to$ mutate to produce offspring $\to$ repeat. No gradients are needed: the network is used as a black box. The price is a huge number of evaluations in high dimension.
+
+\paragraph{Reservoir computing (2000).} Take a large recurrent network with random weights and never change them. Its role is only to turn the input into a richer representation: the state of the reservoir depends both on the current input and on previous inputs, because connections go in cycles, so the network itself stores the history of the input. Only a linear model on top of this state (a \emph{linear head}) is trained. For a linear regression the coefficients are given by a closed formula (e.g.\ $W_{\text{out}} = Y H^\top (H H^\top + \lambda I)^{-1}$ for states $H$ and targets $Y$), with no gradient descent at all.
+
+\subsection{Modern approaches}
+
+Modern alternatives aim to speed up training and use fewer resources (memory, communication between layers).
+
+\paragraph{Forward-Forward algorithm (Hinton, 2022).} Instead of one forward and one backward pass, make \emph{two forward passes}: one on real (positive) data and one on specially corrupted (negative) data. Each layer is trained on its own and solves its own small task: tell real data from fake. It looks only at how strongly its own neurons are excited, the \emph{goodness} $G = \sum_j h_j^2$ (sum of squared outputs). The goal of the layer is a large $G$ on real data and a small $G$ on corrupted data, e.g.\ by maximizing $\log \sigma(G - \theta)$ on positives and $\log \sigma(\theta - G)$ on negatives. The layer knows nothing about the other layers or about the final answer.
+
+An important detail: before passing its output to the next layer, the layer \emph{divides it by its length}. The length is exactly the quantity on which the layer made its decision; if it were kept, the next layer could simply measure it and get the answer for free without learning anything. After normalization only the direction of the vector is left, and the next layer has to find new features.
+
+Gradients are still used: inside each layer there is ordinary gradient descent. What is missing is backpropagation: the error does not flow backwards, the layers learn independently.
+
+\paragraph{Direct Feedback Alignment (N{\o}kland, 2016).} In normal backpropagation the factor coming from the upper part of the network is evaluated at the current weights:
+\[
+\left.\frac{d f(g(w))}{dw}\right|_{w_0} = \left.\frac{df}{dg}\right|_{g(w_0)} \cdot \left.\frac{dg}{dw}\right|_{w_0}.
+\]
+In DFA this factor is replaced by one computed with a \emph{random matrix $w^*$ fixed at initialization}:
+\[
+\left.\frac{df}{dg}\right|_{g(w^*)} \cdot \left.\frac{dg}{dw}\right|_{w_0}.
+\]
+Concretely, for $u_k = W_k z_k + b_k$, $z_{k+1} = \sigma(u_k)$ backpropagation computes the error signal $\delta_k = \frac{\partial l}{\partial u_k}$ recursively,
+\[
+\text{BP:}\quad \delta_k = \bigl(W_{k+1}^\top \delta_{k+1}\bigr) \odot \sigma'(u_k),
+\qquad
+\text{DFA:}\quad \delta_k = \bigl(B_k\, e\bigr) \odot \sigma'(u_k),
+\]
+where $e = \frac{\partial l}{\partial \hat y}$ is the output error and $B_k$ are fixed random matrices. The output error is sent \emph{directly} to every layer, so all layers can be updated in parallel and no weight transport ($W^\top$) is needed. Surprisingly, the forward weights learn to ``align'' with the random feedback, and training still works.
+
+\section{Activation functions and vanishing gradients}
+
+Write a layer as $u_i = W_i z_i + b_i$, $z_{i+1} = \sigma(u_i)$. Then
+\[
+\frac{\partial l}{\partial z_i} = \frac{\partial l}{\partial z_{i+1}} \cdot \sigma'(u_i) \cdot \frac{\partial u_i}{\partial z_i}
+= \frac{\partial l}{\partial z_{i+1}} \operatorname{diag}\bigl(\sigma'(u_i)\bigr)\, W_i .
+\]
+The gradient that reaches the first layers is a product of many such factors. If $\sigma'(u_i) \approx 0$, the product vanishes and the early layers stop learning. This is the \emph{vanishing gradient} problem, and it is the main criterion for choosing $\sigma$.
+
+\subsection{Sigmoid and tanh}
+\[
+\sigma(x) = \frac{1}{1 + e^{-x}}, \qquad \sigma'(x) = \sigma(x)\bigl(1 - \sigma(x)\bigr).
+\]
+Indeed, $\sigma'(x) = \frac{e^{-x}}{(1+e^{-x})^2} = \frac{1}{1+e^{-x}}\cdot\frac{e^{-x}}{1+e^{-x}} = \sigma(1-\sigma)$. The derivative is at most $\frac14$ (at $x = 0$) and tends to $0$ as $|x| \to \infty$ (saturation). So every sigmoid layer shrinks the gradient at least by a factor of $4$, and saturated neurons kill it almost completely: \emph{gradients are close to zero}. The same holds for $\tanh(x) = 2\sigma(2x) - 1$, whose derivative is at most $1$ but also saturates.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  axis lines=middle, xlabel={$x$}, width=10cm, height=5.5cm,
+  domain=-6:6, samples=150, ymin=-0.1, ymax=1.15,
+  ytick={0.25,0.5,1}, yticklabels={$\frac14$,$\frac12$,$1$},
+  legend style={draw=none, at={(0.98,0.55)}, anchor=east}]
+  \addplot[black, thick] {1/(1+exp(-x))};
+  \addlegendentry{$\sigma(x)$}
+  \addplot[black, thick, dashed] {(1/(1+exp(-x)))*(1-1/(1+exp(-x)))};
+  \addlegendentry{$\sigma'(x)$}
+  \addplot[black, dotted, domain=-6:6] {1};
+\end{axis}
+\end{tikzpicture}
+\caption{Sigmoid and its derivative.}
+\end{figure}
+
+\subsection{ReLU}
+\emph{Rectified linear unit} solves the vanishing gradient problem:
+\[
+\operatorname{ReLU}(x) = \max(0, x), \qquad
+\operatorname{ReLU}'(x) = \begin{cases} 1, & x > 0, \\ 0, & x < 0. \end{cases}
+\]
+For positive inputs the gradient passes through unchanged. The drawback is that for $x < 0$ the derivative is exactly zero: a neuron that got stuck in the negative region never receives a gradient again (``dying ReLU''). For this reason modern large models (e.g.\ LLMs) use smooth alternatives such as GELU.
+
+\subsection{Leaky ReLU}
+\[
+\operatorname{LeakyReLU}_\alpha(x) = \max(\alpha x, x), \qquad 0 < \alpha < 1,
+\]
+with derivative $1$ for $x > 0$ and $\alpha$ for $x < 0$ (typically $\alpha = 0.01$). The gradient is never exactly zero.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  axis lines=middle, xlabel={$x$}, width=7cm, height=5.5cm,
+  domain=-2:2, samples=101, ymin=-0.6, ymax=2.1,
+  ytick={1}, title={ReLU},
+  legend style={draw=none, at={(0.02,0.98)}, anchor=north west}]
+  \addplot[black, thick] {max(0,x)};
+  \addlegendentry{$\operatorname{ReLU}$}
+  \addplot[black, thick, dashed, domain=0.001:2] {1};
+  \addlegendentry{$\operatorname{ReLU}'$}
+  \addplot[black, thick, dashed, domain=-2:-0.001] {0};
+\end{axis}
+\end{tikzpicture}
+\quad
+\begin{tikzpicture}
+\begin{axis}[
+  axis lines=middle, xlabel={$x$}, width=7cm, height=5.5cm,
+  domain=-2:2, samples=101, ymin=-0.6, ymax=2.1,
+  ytick={0.2,1}, yticklabels={$\alpha$,$1$}, title={Leaky ReLU, $\alpha = 0.2$},
+  legend style={draw=none, at={(0.02,0.98)}, anchor=north west}]
+  \addplot[black, thick] {max(0.2*x,x)};
+  \addlegendentry{$\operatorname{LeakyReLU}$}
+  \addplot[black, thick, dashed, domain=0.001:2] {1};
+  \addlegendentry{$\operatorname{LeakyReLU}'$}
+  \addplot[black, thick, dashed, domain=-2:-0.001] {0.2};
+\end{axis}
+\end{tikzpicture}
+\end{figure}
+
+\subsection{GELU}
+\emph{Gaussian error linear unit}:
+\[
+\operatorname{GELU}(x) = x \cdot \Phi(x), \qquad \Phi(x) = \mathbb{P}(X \le x), \; X \sim \mathcal{N}(0, 1),
+\]
+\[
+\operatorname{GELU}'(x) = \Phi(x) + x\,\Phi'(x) = \Phi(x) + x\,\varphi(x), \qquad \varphi(x) = \frac{1}{\sqrt{2\pi}} e^{-x^2/2}.
+\]
+In practice the approximation $\operatorname{GELU}(x) \approx \frac{x}{2}\bigl(1 + \tanh\bigl(\sqrt{2/\pi}\,(x + 0.044715\,x^3)\bigr)\bigr)$ is often used. Differences from ReLU:
+\begin{itemize}
+  \item \textbf{Smoothness.} GELU is infinitely differentiable, ReLU has a kink at zero. The loss landscape is better conditioned and optimization is more stable.
+  \item \textbf{Non-monotonicity.} There is a small dip in the negative region with minimum $\approx -0.17$ at $x \approx -0.75$. Outputs can be negative, so the mean activation is closer to zero.
+  \item \textbf{No dying neurons.} For $x < 0$ the derivative of GELU is small but non-zero, so a neuron can get out of the negative region.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  axis lines=middle, xlabel={$x$}, width=10cm, height=6cm,
+  domain=-4:3, samples=200, ymin=-0.4, ymax=3,
+  legend style={draw=none, at={(0.02,0.98)}, anchor=north west}]
+  \addplot[black, thick] {0.5*x*(1+tanh(0.7978845608*(x+0.044715*x^3)))};
+  \addlegendentry{$\operatorname{GELU}(x)$}
+  \addplot[black, dashed] {max(0,x)};
+  \addlegendentry{$\operatorname{ReLU}(x)$}
+\end{axis}
+\end{tikzpicture}
+\caption{GELU compared to ReLU.}
+\end{figure}
+
+\begin{thebibliography}{9}
+\bibitem{nokland} A.~N{\o}kland. Direct Feedback Alignment Provides Learning in Deep Neural Networks. NeurIPS, 2016.
+\bibitem{hinton} G.~Hinton. The Forward-Forward Algorithm: Some Preliminary Investigations. arXiv:2212.13345, 2022.
+\bibitem{gelu} D.~Hendrycks, K.~Gimpel. Gaussian Error Linear Units (GELUs). arXiv:1606.08415, 2016.
+\end{thebibliography}
+
+\end{document}

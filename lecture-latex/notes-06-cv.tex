@@ -1,0 +1,294 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\IoU}{IoU}
+
+\title{Deep Learning 1\\Lecture 6: Computer Vision Tasks}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Overview}
+
+Besides image classification, the main computer vision tasks are:
+\begin{itemize}
+  \item \textbf{object detection:} find objects and localize them with bounding boxes;
+  \item \textbf{semantic segmentation:} assign a class to every pixel;
+  \item \textbf{instance segmentation:} additionally separate different objects of the same class;
+  \item \textbf{image retrieval:} given a query image, find similar images in a database;
+  \item video processing.
+\end{itemize}
+
+\section{Object detection}
+
+\subsection{Problem statement}
+
+\textbf{Goal:} find objects in the image and localize them with \emph{bounding boxes} (BB). A box is usually parametrized by its centre, width and height $(x_c, y_c, w, h)$. Difficulties:
+\begin{itemize}
+  \item a variable number of objects in each image;
+  \item intra-class variation of objects;
+  \item imbalanced / rare classes (the class frequency distribution has a long tail);
+  \item efficacy: the speed in frames per second (FPS) matters.
+\end{itemize}
+
+\paragraph{Datasets.} Pascal VOC (Visual Object Classes): $20$ classes; MS COCO (Microsoft Common Objects in Context): $91$ classes; ImageNet detection: $200$ classes.
+
+\paragraph{Intersection over union.} The main measure of how well two boxes (or masks) $A$ and $B$ match:
+\[
+\IoU(A, B) = \frac{\text{area of overlap}}{\text{area of union}} = \frac{|A \cap B|}{|A \cup B|} \in [0, 1].
+\]
+
+\subsection{R-CNN (2013)}
+
+\begin{itemize}
+  \item Region-based Convolutional Neural Network.
+  \item \textbf{Two-staged} detection:
+  \begin{enumerate}
+    \item propose regions of interest (RoI) by a deterministic heuristic, e.g.\ \emph{Selective Search};
+    \item classify the proposed regions.
+  \end{enumerate}
+  \item A pre-trained convolutional backbone extracts features from every region (warped to a fixed size).
+  \item The head outputs a class prediction (an SVM classifier in the original paper) and refines the BB position (centre, width, height) with a regressor.
+\end{itemize}
+
+\paragraph{Selective Search.} The image is over-segmented into many small regions, which are then greedily merged by similarity of colour, texture, size and shape. Every region obtained during merging gives a candidate box, so objects of different scales are found ($\sim 2000$ proposals per image).
+
+\paragraph{Non-maximum suppression (NMS).} A detector typically produces many overlapping boxes for the same object. NMS (for each class separately):
+\begin{enumerate}
+  \item take the bounding box with the highest confidence and keep it;
+  \item remove all other boxes that have IoU with it higher than some threshold;
+  \item repeat with the remaining boxes.
+\end{enumerate}
+
+\paragraph{R-CNN problems.}
+\begin{itemize}
+  \item Extremely slow: $\sim 47$ seconds per image (no real-time FPS).
+  \item Very long training even for small datasets.
+  \item Too many proposed regions to check ($2000$ per image), each passed through the CNN separately.
+  \item Many regions are overlapping or nonsense.
+  \item The algorithm for proposing regions is deterministic, i.e.\ it is not trained.
+\end{itemize}
+
+\subsection{Detection metrics: mAP}
+
+\paragraph{Algorithm.} For each class:
+\begin{enumerate}
+  \item determine whether each predicted box is a true positive (TP) or a false positive (FP) by IoU thresholding: TP if its IoU with a ground-truth box of this class exceeds the threshold (and that ground-truth box has not been matched yet), FP otherwise;
+  \item sort the boxes by model confidence;
+  \item go down the sorted list, computing precision and recall after every box, and compute the area under the PR curve; this is the AP (average precision) of the class.
+\end{enumerate}
+Then do macro averaging over all $N$ classes:
+\[
+\mathrm{mAP} = \frac{1}{N} \sum_{i=1}^{N} \mathrm{AP}_i .
+\]
+There are variants depending on the IoU threshold: $\mathrm{mAP}_{50}$, $\mathrm{mAP}_{75}$, and $\mathrm{mAP}_{[50:95]}$ (averaged over thresholds $0.50, 0.55, \dots, 0.95$; the main COCO metric). A low threshold is loose, a high one requires precise localization.
+
+\begin{example}
+An image contains $3$ antelopes and $1$ lion; the IoU threshold is $0.5$.
+
+\begin{center}
+\begin{tabular}{cccccc}
+\toprule
+\multicolumn{6}{c}{Class: antelope ($3$ ground-truth objects)} \\
+BB & conf & IoU & TP/FP & precision & recall \\
+\midrule
+\#5 & 0.93 & 0.74 & TP & $1/1 = 1$ & $1/3$ \\
+\#4 & 0.64 & 0.15 & FP & $1/2 = 0.5$ & $1/3$ \\
+\#2 & 0.52 & 0.54 & TP & $2/3$ & $2/3$ \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\begin{tabular}{cccccc}
+\toprule
+\multicolumn{6}{c}{Class: lion ($1$ ground-truth object)} \\
+BB & conf & IoU & TP/FP & precision & recall \\
+\midrule
+\#1 & 0.86 & 0.68 & TP & $1$ & $1$ \\
+\#3 & 0.28 & 0.0 & FP & $0.5$ & $1$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+With the usual interpolation (precision at recall $r$ is replaced by the maximal precision at recall $\ge r$), the PR curve for antelopes is $1$ on $(0, 1/3]$, $2/3$ on $(1/3, 2/3]$ and $0$ after (the third antelope is never found):
+\[
+\mathrm{AP}_{\text{antelope}} = \tfrac13 \cdot 1 + \tfrac13 \cdot \tfrac23 = \tfrac59 \approx 0.56, \qquad
+\mathrm{AP}_{\text{lion}} = 1, \qquad
+\mathrm{mAP}_{50} = \tfrac12\bigl(\tfrac59 + 1\bigr) = \tfrac79 \approx 0.78 .
+\]
+\end{example}
+
+\subsection{Fast R-CNN (2015)}
+
+\begin{enumerate}
+  \item Pass the \emph{whole image} through the convolutional feature extractor once.
+  \item Project every region of interest onto the feature map and select the corresponding sub-feature map.
+  \item Pass each sub-feature map to \emph{RoI pooling} to get a fixed-size map, then fully-connected layers produce a fixed-size RoI feature vector.
+  \item Two heads: softmax over classes and a bounding box regressor.
+\end{enumerate}
+It is about $146$ times faster than R-CNN at test time.
+
+\paragraph{RoI pooling.}
+\begin{itemize}
+  \item Input: a feature map and $N$ region proposals. Output: $N$ maps of fixed size.
+  \item Select a region proposal and divide it into sections; the number of sections equals the output size (e.g.\ $2 \times 2$; in the real model $7 \times 7$).
+  \item Apply max pooling to each section.
+\end{itemize}
+This is exactly adaptive max pooling (Lecture 4) applied to the region. Sharing one backbone pass between all regions gives a significant speed-up of both training and inference.
+
+\subsection{Faster R-CNN (2015)}
+
+Replaces Selective Search with a \textbf{Region Proposal Network} (RPN): a small convolutional network on top of the same feature map that predicts, for a set of reference boxes (\emph{anchors}) at every position, whether there is an object and how to adjust the box. Now the whole detector is trainable. Test-time speed per image: R-CNN $\sim 49$ s, SPP-Net $4.3$ s, Fast R-CNN $2.3$ s, Faster R-CNN $0.2$ s.
+
+\subsection{YOLO (2015)}
+
+\begin{itemize}
+  \item You Only Look Once: gives up two-staged detection, everything is predicted in one pass.
+  \item Divide the image into an $S \times S$ grid of cells.
+  \item Each cell predicts $B$ bounding boxes $(x_c, y_c, h, w, \text{conf})$, where conf estimates the IoU with an object.
+  \item Each cell also predicts class probabilities for $C$ classes.
+  \item The output is a tensor $S \times S \times (5B + C)$; in the original model $S = 7$, $B = 2$, $C = 20$, i.e.\ $7 \times 7 \times 30$. Final detections are obtained with NMS.
+  \item $45$ FPS (Faster R-CNN: $5$ FPS). The family keeps evolving (e.g.\ YOLOv8 in 2023).
+\end{itemize}
+
+\section{Segmentation}
+
+\subsection{Semantic vs.\ instance segmentation}
+
+In \emph{semantic} segmentation every pixel gets a class label, but two sheep touching each other become one ``sheep'' region. In \emph{instance} segmentation every object gets its own mask. Datasets: Pascal VOC ($20$ classes), MS COCO ($91$ classes), Cityscapes ($30$ classes, urban street scenes).
+
+\subsection{Metrics}
+
+Let $P_c$ be the set of pixels predicted as class $c$ and $G_c$ the ground-truth set; TP, FP, FN are counted in pixels.
+\begin{itemize}
+  \item \textbf{Per-pixel accuracy}: the fraction of correctly classified pixels. Dominated by large classes (background, road).
+  \item \textbf{Mean per-class accuracy}: accuracy computed for each class separately, then averaged.
+  \item \textbf{Mean per-class IoU} (mIoU):
+  \[
+  \IoU_c = \frac{|P_c \cap G_c|}{|P_c \cup G_c|} = \frac{TP}{TP + FP + FN}, \qquad \mathrm{mIoU} = \frac1C \sum_c \IoU_c .
+  \]
+  \item \textbf{Mean per-class Dice coefficient}:
+  \[
+  \mathrm{Dice}_c = \frac{2|P_c \cap G_c|}{|P_c| + |G_c|} = \frac{2\,TP}{2\,TP + FP + FN}.
+  \]
+\end{itemize}
+Dice is the F1 score: with precision $\mathrm{pr} = \frac{TP}{TP + FP}$ and recall $\mathrm{rec} = \frac{TP}{TP + FN}$,
+\[
+F_1 = \frac{2}{\frac{1}{\mathrm{rec}} + \frac{1}{\mathrm{pr}}} = \frac{2\, \mathrm{pr} \cdot \mathrm{rec}}{\mathrm{pr} + \mathrm{rec}} = \frac{2\,TP}{(TP + FN) + (TP + FP)} = \mathrm{Dice}.
+\]
+Also $\mathrm{Dice} = \frac{2\,\IoU}{1 + \IoU}$, so both metrics rank predictions in the same order.
+
+\subsection{Losses}
+
+Let $p_i \in [0, 1]$ be the predicted probability of the class for pixel $i$ and $g_i \in \{0, 1\}$ the ground truth.
+\begin{itemize}
+  \item \textbf{Cross-entropy}, per pixel and averaged: $-\sum_{c=1}^{C} y_{ic} \log p_{ic}$.
+  \item \textbf{Focal loss}: $-(1 - p_t)^\gamma \log p_t$, where $p_t$ is the predicted probability of the true class. The factor $(1 - p_t)^\gamma$ down-weights easy, well-classified pixels and focuses training on hard ones; useful under class imbalance.
+  \item \textbf{Dice loss} (soft, differentiable version of $1 - \mathrm{Dice}$):
+  \[
+  L_{\text{Dice}} = 1 - \frac{2 \sum_i p_i g_i + \varepsilon}{\sum_i p_i + \sum_i g_i + \varepsilon}.
+  \]
+  \item \textbf{Jaccard loss} (soft $1 - \IoU$):
+  \[
+  L_{\text{Jaccard}} = 1 - \frac{\sum_i p_i g_i}{\sum_i p_i + \sum_i g_i - \sum_i p_i g_i}.
+  \]
+\end{itemize}
+Combinations such as cross-entropy $+$ Dice are common.
+
+\subsection{Fully-convolutional networks (FCN, 2014)}
+
+\begin{itemize}
+  \item Use CNNs (without fully-connected layers) to create a dense feature map, then upsample it to the image size to get a prediction for every pixel.
+  \item Combine feature maps of different resolutions: deep layers know \emph{what} is in the image, shallow layers know \emph{where} exactly.
+\end{itemize}
+
+\subsection{U-Net (2015)}
+
+\begin{itemize}
+  \item Encoder-decoder approach: the encoder reduces resolution and increases the number of channels, the decoder restores resolution. Skip connections concatenate encoder feature maps with decoder feature maps of the same resolution.
+  \item Often used for image-to-image tasks, not necessarily semantic segmentation.
+  \item Uses up-convolutions, a.k.a.\ \emph{transposed convolutions}, for upsampling.
+\end{itemize}
+
+\paragraph{Transposed convolution.} Each input element multiplies the whole kernel, the scaled kernels are placed at the positions of the input elements (with stride $s$) and summed. For a $2 \times 2$ input, $2 \times 2$ kernel and stride $1$:
+\[
+\begin{bmatrix} 0 & 1 \\ 2 & 3 \end{bmatrix} \circledast \begin{bmatrix} 0 & 1 \\ 2 & 3 \end{bmatrix}
+= 0 \cdot \begin{bmatrix} 0 & 1 & 0 \\ 2 & 3 & 0 \\ 0 & 0 & 0 \end{bmatrix}
++ 1 \cdot \begin{bmatrix} 0 & 0 & 1 \\ 0 & 2 & 3 \\ 0 & 0 & 0 \end{bmatrix}
++ 2 \cdot \begin{bmatrix} 0 & 0 & 0 \\ 0 & 1 & 0 \\ 2 & 3 & 0 \end{bmatrix}
++ 3 \cdot \begin{bmatrix} 0 & 0 & 0 \\ 0 & 0 & 1 \\ 0 & 2 & 3 \end{bmatrix}
+= \begin{bmatrix} 0 & 0 & 1 \\ 0 & 4 & 6 \\ 4 & 12 & 9 \end{bmatrix}.
+\]
+The output size is $H_{\text{out}} = (H_{\text{in}} - 1)s - 2p + k$. The name comes from linear algebra: if a convolution is $y = Ax$ (Lecture 4), the transposed convolution is $y = A^\top x$; it maps the small space back to the large one.
+
+\subsection{Instance segmentation: Mask R-CNN (2017)}
+
+Main idea: add a dense prediction head to Faster R-CNN. For every RoI, besides the class and the box, a small fully-convolutional head predicts a binary mask of the object. RoI pooling is replaced by RoIAlign (bilinear interpolation without rounding of coordinates) for accurate masks. The loss has three components:
+\[
+L = L_{\text{cls}} + L_{\text{box}} + L_{\text{mask}} .
+\]
+
+\section{Image retrieval}
+
+Given a query image, find the most similar images in a database.
+\begin{itemize}
+  \item Generate low-dimensional \emph{embeddings} for images. A typical source of embeddings is a pre-trained convolutional network (e.g.\ the output of global average pooling).
+  \item Compute embeddings of the database once and store them.
+  \item For a query, search for images with the closest embeddings, by L2 distance or cosine similarity.
+  \item For large databases approximate nearest neighbour search algorithms are used.
+\end{itemize}
+
+\section{Video processing}
+
+Approaches:
+\begin{itemize}
+  \item Apply CNNs to separate frames (and aggregate the predictions).
+  \item 3D convolutions (Tran et al., 2014): the kernel has size $k_t \times k \times k$ and also slides along the time axis.
+  \item Two-stream architectures (Simonyan and Zisserman, 2014): a spatial stream processes a single RGB frame, a temporal stream processes a stack of optical flow fields (motion); their predictions are fused.
+\end{itemize}
+
+\section{Conclusion}
+
+\begin{itemize}
+  \item Re-use pre-trained weights as much as possible.
+  \item Use task-specific prediction heads.
+  \item Multi-component losses are frequently used.
+  \item Careful metric selection is important.
+  \item For dense tasks (e.g.\ segmentation) we often need features of different resolutions.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{rcnn} R.~Girshick et al. Rich Feature Hierarchies for Accurate Object Detection and Semantic Segmentation. 2013.
+\bibitem{ss} J.~Uijlings et al. Selective Search for Object Recognition. IJCV, 2013.
+\bibitem{fast} R.~Girshick. Fast R-CNN. 2015.
+\bibitem{faster} S.~Ren et al. Faster R-CNN: Towards Real-Time Object Detection with Region Proposal Networks. 2015.
+\bibitem{yolo} J.~Redmon et al. You Only Look Once: Unified, Real-Time Object Detection. 2015.
+\bibitem{focal} T.-Y.~Lin et al. Focal Loss for Dense Object Detection. 2017.
+\bibitem{fcn} J.~Long, E.~Shelhamer, T.~Darrell. Fully Convolutional Networks for Semantic Segmentation. 2014.
+\bibitem{unet} O.~Ronneberger, P.~Fischer, T.~Brox. U-Net: Convolutional Networks for Biomedical Image Segmentation. 2015.
+\bibitem{mask} K.~He et al. Mask R-CNN. 2017.
+\bibitem{c3d} D.~Tran et al. Learning Spatiotemporal Features with 3D Convolutional Networks. 2014.
+\bibitem{twostream} K.~Simonyan, A.~Zisserman. Two-Stream Convolutional Networks for Action Recognition in Videos. 2014.
+\end{thebibliography}
+
+\end{document}
