@@ -49,6 +49,9 @@
 8. Архитектура трансформера: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-08-transformer.ipynb)
 9. Оптимизация нейросетей: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-09-distillation)
 10. BERT, question answering: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-10-bert.ipynb)
+11. Vision Transformer: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-11-vit.ipynb)
+12. Соревновательные атаки, генеративно-состязательные сети (GANs): [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-12-adversarial.ipynb)
+13. Вариационный автокодировщик: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-13-vae.ipynb)
 
 ## Маленькие домашние задания
 
