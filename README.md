@@ -53,6 +53,7 @@
 11. Vision Transformer: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-11-vit.ipynb)
 12. Соревновательные атаки, генеративно-состязательные сети (GANs): [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-12-adversarial.ipynb)
 13. Вариационный автокодировщик: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-13-vae.ipynb)
+14. Диффузионные модели: [ноутбук](https://github.com/xiyori/intro-to-dl-hse/blob/2026-2027/seminars/242/seminar-14-diffusion.ipynb)
 
 ## Маленькие домашние задания
 
