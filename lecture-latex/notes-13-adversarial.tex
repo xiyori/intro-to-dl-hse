@@ -1,0 +1,315 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,shapes.geometric,decorations.pathreplacing}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\KL}{KL}
+\DeclareMathOperator{\JS}{JS}
+\DeclareMathOperator{\sign}{sign}
+\DeclareMathOperator{\softmax}{softmax}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\LN}{LN}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\Lc}{\mathcal{L}}
+
+\title{Deep Learning 1\\Lecture 13: Adversarial Attacks and Generative Adversarial Networks}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Adversarial attacks}
+
+We are given an object $(x, y_{\text{true}})$, a trained neural network $f_\theta(x)$ and a loss $\Lc(\theta, x, y)$. The attacker cannot change the weights, only the \textbf{input}.
+
+Let the model be correct, $f_\theta(x) = y_{\text{true}}$. We want to find $\tilde x \approx x$ such that $f_\theta(\tilde x) \ne y_{\text{true}}$. Closeness is measured as
+\[
+\|\tilde x - x\|_\infty = \max_i |\tilde x_i - x_i| \le \frac{\varepsilon}{255},
+\]
+where $\varepsilon$ is called the \textbf{attack budget}: each pixel may change by at most $\varepsilon$ levels out of 255 (the image is scaled to $[0, 1]$). To keep the formulas short, below $\varepsilon$ denotes the budget in the units of $x$.
+
+Types of attacks by the access to the model:
+\begin{itemize}
+  \item \textbf{white box}: the model and its weights are available, so we can compute gradients;
+  \item \textbf{black box}: gradients are not available. This case is much harder. One option is to train our own substitute model (for example, on the outputs of the attacked one) and hope that its gradients are similar.
+\end{itemize}
+By the goal:
+\begin{itemize}
+  \item \textbf{targeted}: the model must output a chosen class, $f_\theta(\tilde x) = y_{\text{target}}$;
+  \item \textbf{untargeted}: any mistake is enough, $f_\theta(\tilde x) \ne y_{\text{true}}$.
+\end{itemize}
+
+\subsection{FGSM}
+
+\textbf{Fast Gradient Sign Method} makes one step in the input space.
+
+\emph{Untargeted} attack is a gradient \textbf{ascent} step on the loss of the true class:
+\[
+\tilde x = x + \varepsilon \cdot \sign \nabla_x \Lc(\theta, x, y_{\text{true}}).
+\]
+
+\emph{Targeted} attack is a gradient \textbf{descent} step on the loss of the target class:
+\[
+\tilde x = x - \varepsilon \cdot \sign \nabla_x \Lc(\theta, x, y_{\text{target}}).
+\]
+
+Why the sign. Let $\tilde x = x + \delta$ and $g = \nabla_x \Lc(\theta, x, y_{\text{true}})$. Linearizing the loss, $\Lc(\theta, x + \delta, y_{\text{true}}) \approx \Lc(\theta, x, y_{\text{true}}) + g^\top \delta$, and under the constraint $\|\delta\|_\infty \le \varepsilon$
+\[
+g^\top \delta = \sum_i g_i \delta_i \le \varepsilon \sum_i |g_i|,
+\]
+with equality for $\delta = \varepsilon \sign g$. So FGSM is the best one-step attack for the linearized loss.
+
+\begin{remark}
+In PyTorch \texttt{model.eval()} and \texttt{torch.no\_grad()} are different things: in \texttt{eval} mode we can still compute the gradient with respect to the input, under \texttt{no\_grad} no gradients are computed.
+\end{remark}
+
+\subsection{I-FGSM}
+
+\textbf{Iterative FGSM} makes $N$ small steps instead of one:
+\begin{align*}
+&\tilde x_0 = x, \\
+&\tilde x_i = \tilde x_{i-1} + \frac{\varepsilon}{N} \sign \nabla_x \Lc(\theta, \tilde x_{i-1}, y_{\text{true}}), \qquad i = 1, \dots, N, \\
+&\tilde x = \tilde x_N .
+\end{align*}
+The targeted version uses a minus and $y_{\text{target}}$. Several small steps follow the loss better than one linear step, so with the same budget the iterative attack is usually stronger.
+
+\subsection{Related ideas: optimizing the input}
+
+In all the examples below the weights $\theta$ are frozen and the \textbf{input} is changed by gradient steps.
+
+\paragraph{DeepDream.} We amplify what some layer $l$ already ``sees'' in the picture, where $h_l(x)$ are its activations:
+\[
+x_{t+1} = x_t + \eta\, \nabla_x \tfrac12 \|h_l(x_t)\|^2 .
+\]
+If the layer reacted weakly to something resembling an eye or a dog's face, after many steps it appears there. Early layers produce strokes and textures, deep layers produce parts of objects. It is not an attack but a way to look at what the network has learned.
+
+\paragraph{Adversarial patch.} FGSM changes all pixels, each by at most $\varepsilon$. A patch attack changes only a small region, but arbitrarily strongly. The ``sticker'' $p$ is trained to work on different images, positions and transformations:
+\[
+\max_p\; \E_{x, l, t} \log P\bigl(y_{\text{target}} \mid A(p, x, l, t)\bigr),
+\]
+where $A$ puts the patch $p$ on the image $x$ at position $l$ with a transformation $t$. A classic example is a sticker next to a banana that makes the network answer ``toaster''. It can be printed and used in the real world. The same idea applies to other systems, e.g.\ OCR (text recognition): extra blocks on a document image make the text unreadable for the model.
+
+\section{Generative adversarial networks}
+
+\begin{itemize}
+  \item[$+$] single-pass generation (fast);
+  \item[$-$] unstable training;
+  \item[$-$] medium sample quality.
+\end{itemize}
+
+The idea is similar to adversarial attacks: we fool a model, and use this to \emph{generate}. There are two networks:
+\begin{itemize}
+  \item the \textbf{generator} $G$ takes a latent vector $z \sim \N(0, I)$ and outputs a fake image of shape $(3, H, W)$;
+  \item the \textbf{discriminator} $D$ takes real and fake images and solves binary classification, $D(x) \in [0, 1]$ is the probability that $x$ is real ($1$ --- real, $0$ --- fake).
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \node (z) at (0,0) {$z \sim \N(0,I)$};
+  \node[draw, trapezium, trapezium angle=70, shape border rotate=90, minimum width=1.6cm] (g) at (2.6,0) {$G$};
+  \node[align=center] (f) at (5.6,0) {fake images\\$G(z)$};
+  \node[align=center] (r) at (5.6,-1.8) {real images\\$x \sim p_{\text{data}}$};
+  \node[draw, trapezium, trapezium angle=70, shape border rotate=270, minimum width=1.6cm] (d) at (8.8,-0.9) {$D$};
+  \node (o) at (11,-0.9) {$0$ / $1$};
+  \draw[->] (z) -- (g);
+  \draw[->] (g) -- (f);
+  \draw[->] (f) -- (d);
+  \draw[->] (r) -- (d);
+  \draw[->] (d) -- (o);
+  \node[below=1mm of g] {generator};
+  \node[below=1mm of d] {discriminator};
+\end{tikzpicture}
+\end{figure}
+
+$G$ wants $D(G(z)) \to 1$; $D$ wants $D(G(z)) \to 0$ and $D(x) \to 1$ on real images. The generator never sees the dataset: its only training signal comes from the discriminator.
+
+\subsection{GAN loss}
+
+The binary cross-entropy gives the minimax problem
+\[
+\min_G \max_D\; \Bigl\{ \E_{x \sim p_{\text{data}}} \log D(x) + \E_{z \sim \N(0,I)} \log\bigl(1 - D(G(z))\bigr) \Bigr\}.
+\]
+The two networks are updated in turns. They compete instead of helping each other, so the training is unstable.
+
+\begin{remark}
+In practice the generator often uses the \emph{non-saturating} loss: it maximizes
+\[
+\E_z \log D(G(z))
+\]
+instead of minimizing $\E_z \log(1 - D(G(z)))$. When $D$ confidently rejects the fakes, the gradient of the latter almost vanishes.
+\end{remark}
+
+\subsection{Other losses: LSGAN, WGAN, Cram\'er GAN}
+
+\paragraph{LSGAN} (Least Squares GAN) replaces cross-entropy with the squared error $(y_{\text{pred}} - y_{\text{true}})^2$, labels are $1$ for real and $0$ for fake:
+\[
+\Lc_D = \E_x (D(x) - 1)^2 + \E_z D(G(z))^2 \to \min_D, \qquad \Lc_G = \E_z (D(G(z)) - 1)^2 \to \min_G .
+\]
+The penalty grows with the distance to the target label, so fakes far from it still get a noticeable gradient.
+
+\paragraph{WGAN} minimizes the Wasserstein distance, the cost of transporting one distribution into the other:
+\[
+W_1(p_r, p_g) = \sup_{\|f\|_L \le 1}\; \E_{x \sim p_r} f(x) - \E_{x \sim p_g} f(x).
+\]
+The discriminator is replaced by a \emph{critic} $f$ without a sigmoid. The 1-Lipschitz condition is enforced by weight clipping or a gradient penalty (WGAN-GP).
+
+\begin{example}
+Let the real distribution be a point at $0$ and the fake one a point at $\theta$. For $\theta \ne 0$ we have $\JS = \log 2$ independently of $\theta$, so there is no gradient, while $W_1 = |\theta|$ shows where to move.
+\end{example}
+
+\paragraph{Cram\'er GAN.} Mini-batch estimates of the gradient of $W_1$ are biased. Cram\'er GAN uses the energy distance (a multivariate analogue of the Cram\'er distance), whose gradients are unbiased:
+\[
+\mathcal{E}(P, Q) = 2\,\E\|X - Y\| - \E\|X - X'\| - \E\|Y - Y'\|, \qquad X, X' \sim P, \; Y, Y' \sim Q.
+\]
+The distances are computed between outputs of a trained critic network, not between the raw objects.
+
+\section{GAN variants and applications}
+
+\subsection{Conditional GAN}
+
+To control what is generated, a condition $c$ (for example, a class) is given to the model: $G_\theta(z, c)$, $z \in \R^d$, and the discriminator sees the condition together with a real image $x$ or a fake one $G(c, z)$: $D(c, x)$, $D(c, G(c, z))$.
+
+Another option is a discriminator with two heads: $D^1_\varphi(x)$ for the GAN loss and $D^2_\varphi(x)$ for a classification loss. The generator is then also penalized for images of a wrong class.
+
+\subsection{Image-to-image translation}
+
+The task is to translate an image from one domain into another, $G(x_{\text{from}}) \to x_{\text{to}}$, keeping the correspondence. Datasets can be \emph{paired} (every image has its counterpart) or \emph{unpaired} (only two sets of images).
+
+\paragraph{Pix2Pix} works with paired data $(x_s, x_t)$. A pixel-wise loss is
+\[
+\Lc_{\text{MSE}} = \E_{x_s, x_t} \|G(x_s) - x_t\|_2^2 \to \min_G .
+\]
+With it alone the results are blurry: if several outputs are possible, MSE is minimized by their average. So a GAN loss is added, which makes the output look realistic:
+\[
+\Lc = \alpha\, \Lc_{\text{MSE}} + (1 - \alpha)\, \Lc_{\text{GAN}}(G, D), \qquad \alpha \in [0, 1].
+\]
+(The original Pix2Pix uses $L_1$ instead of MSE, which blurs less.)
+
+Examples: \emph{sat2map} (satellite image $\to$ map), super resolution (ESRGAN).
+
+\paragraph{CycleGAN} works with unpaired data. Two generators $G: X \to Y$ and $F: Y \to X$ are trained, each with its own discriminator, and the \emph{cycle consistency loss} requires that going there and back returns the original image:
+\[
+\E_x \|F(G(x)) - x\|_1 + \E_y \|G(F(y)) - y\|_1 .
+\]
+
+\paragraph{StyleGAN} is a generator architecture that controls the ``style'' of the image at every scale.
+
+\subsection{Metrics}
+
+\begin{itemize}
+  \item \textbf{FID} (Fr\'echet Inception Distance) compares the distributions of real and generated images. Inception-v3 features of each set are approximated by Gaussians $\N(\mu_r, \Sigma_r)$ and $\N(\mu_g, \Sigma_g)$, and the Fr\'echet distance is computed:
+  \[
+  \mathrm{FID} = \|\mu_r - \mu_g\|_2^2 + \tr\bigl(\Sigma_r + \Sigma_g - 2(\Sigma_r \Sigma_g)^{1/2}\bigr).
+  \]
+  Lower is better.
+  \item \textbf{LPIPS} is a distance between \emph{two images} in the feature space of a pre-trained network (usually AlexNet or VGG). Lower means visually more similar.
+\end{itemize}
+
+\section{Theory of GANs}
+
+Let $p = p_{\text{data}}$ be the distribution of real data and $q = p_{\text{gen}}$ the distribution of $G(z)$. Training should make $q$ close to $p$, so we need a measure of difference between them.
+
+\begin{itemize}
+  \item \textbf{$\KL(p, q) \to$ GAN.} We may first choose a divergence and then build a GAN for it (f-GAN), for example for
+  \[
+  \KL(p \,\|\, q) = \int p(x) \log \frac{p(x)}{q(x)}\, dx .
+  \]
+  It is non-negative, equals zero only for $p = q$ and is not symmetric. The densities are unknown, so the discriminator helps to estimate it from samples.
+  \item \textbf{Vanilla GAN $\to$ ?$(p, q)$.} The inverse question: which divergence does the usual GAN loss minimize if the discriminator is optimal?
+\end{itemize}
+
+\subsection{Optimal discriminator}
+
+Fix the generator. Then
+\[
+\Lc_{\text{GAN}} = \E_{x \sim p_{\text{data}}} \log D(x) + \E_{x \sim p_{\text{gen}}} \log(1 - D(x)) \to \max_D .
+\]
+Let $\mathcal{X}$ be the set of all possible combinations of pixels:
+\[
+\Lc_{\text{GAN}} = \int_{\mathcal{X}} \bigl[ p_{\text{data}}(x) \log D(x) + p_{\text{gen}}(x) \log(1 - D(x)) \bigr] dx .
+\]
+The integrand can be maximized at every point separately. Put $c = D(x)$:
+\[
+g(c) = p_{\text{data}}(x) \log c + p_{\text{gen}}(x) \log(1 - c), \qquad
+g'(c) = \frac{p_{\text{data}}(x)}{c} - \frac{p_{\text{gen}}(x)}{1 - c} = 0 .
+\]
+Hence $(1 - c)\, p_{\text{data}}(x) - c\, p_{\text{gen}}(x) = 0$, and since $g$ is concave this is the maximum:
+\[
+D^*(x) = \frac{p_{\text{data}}(x)}{p_{\text{data}}(x) + p_{\text{gen}}(x)} \in [0, 1].
+\]
+For an ideal generator, $p_{\text{gen}} = p_{\text{data}}$, we get $D^*(x) = \tfrac12$.
+
+\subsection{Vanilla GAN minimizes the Jensen--Shannon divergence}
+
+Substitute $D^*$ (arguments $x$ are omitted):
+\[
+\Lc_{\text{GAN}} = \int_{\mathcal{X}} \Bigl[ p_{\text{data}} \log \frac{p_{\text{data}}}{p_{\text{data}} + p_{\text{gen}}} + p_{\text{gen}} \log \frac{p_{\text{gen}}}{p_{\text{data}} + p_{\text{gen}}} \Bigr] dx .
+\]
+To get KL divergences we need the normalized density $\frac{p_{\text{data}} + p_{\text{gen}}}{2}$. Add and subtract $p_{\text{data}} \log 2$ and $p_{\text{gen}} \log 2$:
+\begin{align*}
+\Lc_{\text{GAN}} &= \int_{\mathcal{X}} \Bigl[ p_{\text{data}} \log \frac{2 p_{\text{data}}}{p_{\text{data}} + p_{\text{gen}}} + p_{\text{gen}} \log \frac{2 p_{\text{gen}}}{p_{\text{data}} + p_{\text{gen}}} \Bigr] dx - \log 2 \underbrace{\int_{\mathcal{X}} (p_{\text{data}} + p_{\text{gen}})\, dx}_{=2} \\
+&= \KL\Bigl(p_{\text{data}} \,\Big\|\, \frac{p_{\text{data}} + p_{\text{gen}}}{2}\Bigr) + \KL\Bigl(p_{\text{gen}} \,\Big\|\, \frac{p_{\text{data}} + p_{\text{gen}}}{2}\Bigr) - 2 \log 2 \\
+&= 2 \JS(p_{\text{data}}, p_{\text{gen}}) - 2 \log 2 .
+\end{align*}
+
+\begin{definition}[Jensen--Shannon divergence]
+\[
+\JS(p, q) = \frac12 \KL\Bigl(p \,\Big\|\, \frac{p+q}{2}\Bigr) + \frac12 \KL\Bigl(q \,\Big\|\, \frac{p+q}{2}\Bigr).
+\]
+\end{definition}
+Unlike KL, JS is symmetric and bounded ($\le \log 2$). It is not a metric itself (but $\sqrt{\JS}$ is).
+
+So with an optimal discriminator the generator minimizes JS between the data and generator distributions. In practice the discriminator is never ideal. Moreover, a too strong discriminator is harmful: if $p_{\text{gen}}(x) \gg 0$ where $p_{\text{data}}(x) \approx 0$, then $D^*(x) \approx 0$, and the gradient of the generator vanishes.
+
+\section{Mode collapse}
+
+The main weakness of GANs is \textbf{mode collapse}: the generator covers only some modes of the data distribution. The samples may be very realistic but not diverse: the generator only has to fool the discriminator, nothing directly requires diversity.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \draw[->] (0,0) -- (6.3,0) node[right] {$x$};
+  \draw[->] (0,0) -- (0,2.8) node[above] {$p_{\text{data}}(x)$};
+  \draw[thick, domain=0:6, samples=200] plot (\x, {0.7*exp(-18*(\x-0.5)^2) + 1.6*exp(-10*(\x-1.6)^2) + 0.35*exp(-25*(\x-2.8)^2) + 0.3*exp(-25*(\x-3.4)^2) + 2.3*exp(-6*(\x-4.8)^2)});
+  \fill[gray!60, domain=1.2:2.0, samples=50] plot (\x, {1.6*exp(-10*(\x-1.6)^2)}) -- cycle;
+  \fill[gray!60, domain=4.2:5.4, samples=50] plot (\x, {2.3*exp(-6*(\x-4.8)^2)}) -- cycle;
+  \node[font=\footnotesize] at (2.9,1.0) {not covered};
+  \draw[->] (2.3,0.85) -- (0.7,0.65);
+  \draw[->] (3.0,0.8) -- (3.1,0.35);
+  \begin{scope}[xshift=8.5cm]
+    \draw[->] (0,0) -- (4.2,0);
+    \draw[->] (0,0) -- (0,3);
+    \foreach \r in {0.15,0.35,0.6} { \draw (1,0.9) circle (\r); \draw (3,2.2) circle (\r); }
+    \foreach \r in {0.25,0.47,0.72} \draw[dashed] (1,0.9) circle (\r);
+    \node at (1,1.85) {car};
+    \node at (3,3.05) {horse};
+    \draw[thick] (2.4,1.6) -- (3.6,2.8) (2.4,2.8) -- (3.6,1.6);
+    \node[align=left, font=\footnotesize] at (3.2,0.5) {solid: real\\dashed: GAN};
+  \end{scope}
+\end{tikzpicture}
+\caption{Mode collapse. Left: only the grey modes are generated. Right: the generator produces cars and loses horses.}
+\end{figure}
+
+\end{document}

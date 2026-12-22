@@ -1,0 +1,363 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,shapes.geometric,decorations.pathreplacing}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\KL}{KL}
+\DeclareMathOperator{\JS}{JS}
+\DeclareMathOperator{\sign}{sign}
+\DeclareMathOperator{\softmax}{softmax}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\LN}{LN}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\Lc}{\mathcal{L}}
+
+\title{Deep Learning 1\\Lecture 12: Transformers for Vision}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Transformer: a reminder}
+
+The Transformer (Lecture 9) is built from attention layers, position-wise MLPs, residual connections and layer normalization. The basic operation is scaled dot-product attention
+\[
+\mathrm{Attention}(Q, K, V) = \softmax\Bigl(\frac{Q K^\top}{\sqrt{d_k}}\Bigr) V ,
+\]
+and multi-head attention runs $h$ such operations in parallel:
+\[
+\begin{gathered}
+\mathrm{MultiHead}(Q,K,V) = \mathrm{Concat}(\mathrm{head}_1, \dots, \mathrm{head}_h)\, W^O, \\
+\mathrm{head}_i = \mathrm{Attention}(Q W_i^Q, K W_i^K, V W_i^V).
+\end{gathered}
+\]
+
+\paragraph{Why not apply it to pixels directly?} An image of size $H \times W \times 3$ can be viewed as a sequence of $HW$ vectors in $\R^3$. Self-attention compares every pair of elements, so its complexity is quadratic in the sequence length, $O\bigl((HW)^2\bigr) = O(H^2 W^2)$. This is too expensive for images of realistic size.
+
+\section{Vision Transformer (ViT)}
+
+The idea of ViT (Dosovitskiy et al., 2020, ``An Image is Worth $16\times16$ Words'') is to use \textbf{patches} instead of pixels as tokens.
+
+\begin{enumerate}
+  \item The image is cut into non-overlapping $16 \times 16$ patches.
+  \item Each patch is flattened into a vector of size $16 \cdot 16 \cdot 3 = 768$.
+  \item A learned \textbf{linear projection} maps it to the hidden space of dimension $D$.
+  \item An extra learnable \texttt{[class]} token is added to the sequence.
+  \item A learned \textbf{position embedding} is added to every token (otherwise the model does not know where a patch was).
+  \item The sequence goes through a Transformer \textbf{encoder}; an MLP head on the output of the \texttt{[class]} token predicts the class.
+\end{enumerate}
+
+The sequence length is now $\frac{H}{16} \cdot \frac{W}{16}$, and the complexity of attention is $O\bigl((\frac{H}{16} \cdot \frac{W}{16})^2\bigr)$.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \foreach \i in {0,1,2} \foreach \j in {0,1,2} \draw (\i*0.45,\j*0.45) rectangle ++(0.4,0.4);
+  \node at (0.65,-0.35) {patches};
+  \node[draw, minimum height=1.4cm, minimum width=1.9cm, align=center] (lin) at (3.2,0.65) {linear\\projection};
+  \node[draw, minimum height=1.4cm, minimum width=1.9cm, align=center] (pos) at (6,0.65) {+ position,\\+ \texttt{[class]}};
+  \node[draw, minimum height=1.4cm, minimum width=2.2cm, align=center] (enc) at (8.9,0.65) {Transformer\\encoder $\times L$};
+  \node[draw, minimum height=1.4cm, minimum width=1.3cm, align=center] (head) at (11.6,0.65) {MLP\\head};
+  \draw[->] (1.4,0.65) -- (lin);
+  \draw[->] (lin) -- (pos);
+  \draw[->] (pos) -- (enc);
+  \draw[->] (enc) -- (head);
+  \draw[->] (head.east) -- ++(0.7,0) node[right] {class};
+\end{tikzpicture}
+\caption{Vision Transformer.}
+\end{figure}
+
+Each of the $L$ encoder layers uses \emph{pre-normalization}:
+\[
+z' = z + \mathrm{MSA}(\LN(z)), \qquad z_{\text{out}} = z' + \mathrm{MLP}(\LN(z')),
+\]
+where MSA is multi-head self-attention.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccccc}
+\toprule
+Model & Layers & Hidden size $D$ & MLP size & Heads & Parameters \\
+\midrule
+ViT-Base & 12 & 768 & 3072 & 12 & 86M \\
+ViT-Large & 24 & 1024 & 4096 & 16 & 307M \\
+ViT-Huge & 32 & 1280 & 5120 & 16 & 632M \\
+\bottomrule
+\end{tabular}
+\caption{ViT configurations. In the notation ViT-L/16 the number is the patch size.}
+\end{table}
+
+\subsection{ViT needs a lot of data}
+
+ViT was compared with BiT (Big Transfer, large ResNets), for which more pre-training images give better accuracy.
+\begin{itemize}
+  \item Pre-trained only on ImageNet (about 1.3M images), ViT is \textbf{worse} than convolutional networks.
+  \item Pre-trained on ImageNet-21k, it is comparable to them.
+  \item Pre-trained on JFT-300M, large ViT models are the best.
+\end{itemize}
+A CNN has locality and translation equivariance built in; a Transformer has to learn them from data.
+
+\subsection{How to train your ViT}
+
+Recommendations from Steiner et al.\ (2022):
+\begin{itemize}
+  \item use checkpoints pre-trained on more upstream data (otherwise a CNN wins);
+  \item apply data augmentation and model regularization (RandAugment, Mixup, CutMix);
+  \item to choose a model for fine-tuning, take the one with the best validation performance on the pre-training data;
+  \item use warmup and a high weight decay ($0.1$);
+  \item use Adam(W) with $\beta_1 = 0.9$, $\beta_2 = 0.999$.
+\end{itemize}
+
+\section{DeiT}
+
+DeiT (Data-efficient image Transformers, Touvron et al., 2021) trains a ViT on ImageNet only, using strong augmentation and \textbf{distillation} (Lecture 10) from a convolutional teacher.
+
+Besides the class token, a second special \textbf{distillation token} is added to the sequence. Each of the two tokens has its own linear head: the output of the class token is trained with the true label, the output of the distillation token with the teacher.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small, tok/.style={draw, minimum size=5mm}]
+  \node[draw, circle, minimum size=6mm] (c) at (0,0) {};
+  \foreach \i in {1,...,6} \node[tok] at (\i*0.8,0) {};
+  \node[draw, regular polygon, regular polygon sides=8, minimum size=7mm] (d) at (5.6,0) {};
+  \node[draw, minimum width=6.4cm, minimum height=8mm] (t) at (2.8,1.3) {Transformer layers};
+  \node[below=1mm of c] {class};
+  \node[below=1mm of d] {distillation};
+  \node at (2.8,-0.6) {patch tokens};
+  \draw[->] (2.8,0.35) -- (t);
+  \node (l1) at (0,2.6) {$\Lc_{\text{CE}}(\cdot, y)$};
+  \node (l2) at (5.6,2.6) {$\Lc_{\text{teacher}}$};
+  \draw[->] (0,1.75) -- (l1);
+  \draw[->] (5.6,1.75) -- (l2);
+\end{tikzpicture}
+\caption{The distillation token in DeiT.}
+\end{figure}
+
+Let $Z_s, Z_t$ be the logits of the student and the teacher, $\psi$ the softmax, $\tau$ the temperature and $\lambda$ a weight.
+
+\paragraph{Soft distillation.}
+\[
+\Lc_{\text{global}} = (1-\lambda)\, \Lc_{\text{CE}}\bigl(\psi(Z_s), y\bigr) + \lambda \tau^2 \KL\bigl(\psi(Z_s/\tau), \psi(Z_t/\tau)\bigr).
+\]
+
+\paragraph{Hard distillation.} The hard decision of the teacher $y_t = \arg\max_c Z_t(c)$ is used as a second label:
+\[
+\Lc_{\text{global}}^{\text{hard}} = \tfrac12 \Lc_{\text{CE}}\bigl(\psi(Z_s), y\bigr) + \tfrac12 \Lc_{\text{CE}}\bigl(\psi(Z_s), y_t\bigr).
+\]
+
+\begin{table}[H]
+\centering
+\begin{tabular}{llcccc}
+\toprule
+Method & Teacher & Ti 224 & S 224 & B 224 & B 384 \\
+\midrule
+no distillation & --- & 72.2 & 79.8 & 81.8 & 83.1 \\
+usual distillation & soft & 72.2 & 79.8 & 81.8 & 83.2 \\
+hard distillation & hard & 74.3 & 80.9 & 83.0 & 84.0 \\
+\midrule
+distil.\ token: class embedding & hard & 73.9 & 80.9 & 83.0 & 84.2 \\
+distil.\ token: distil.\ embedding & hard & 74.6 & 81.1 & 83.1 & 84.4 \\
+distil.\ token: class + distillation & hard & 74.5 & 81.2 & 83.4 & 84.5 \\
+\bottomrule
+\end{tabular}
+\par\smallskip
+\parbox{0.9\textwidth}{\small In the last three rows the model has the distillation token, and the prediction at test time is taken from the class head, from the distillation head, or from both (the sum of their softmax outputs). All distilled models are trained with the label and the teacher.}
+\caption{ImageNet top-1 accuracy (\%). Hard distillation is better than soft; the distillation token improves it further.}
+\end{table}
+
+\section{Swin Transformer}
+
+Swin (\textbf{S}hifted \textbf{win}dows, Liu et al., 2021) makes two changes to ViT:
+\begin{itemize}
+  \item attention is computed only \textbf{inside local windows} of $M \times M$ patches;
+  \item the representation is \textbf{hierarchical}: the resolution decreases from stage to stage, as in a CNN.
+\end{itemize}
+ViT keeps the same resolution ($16\times$ downsampling) in all layers, while Swin has feature maps at $4\times, 8\times, 16\times$ and $32\times$, which is convenient for detection and segmentation.
+
+For a feature map of $h \times w$ patches with $C$ channels the cost of attention is (Liu et al.)
+\[
+\Omega(\mathrm{MSA}) = 4hwC^2 + 2(hw)^2 C, \qquad \Omega(\mathrm{W\text{-}MSA}) = 4hwC^2 + 2M^2 hwC ,
+\]
+so with a fixed window size it is linear, not quadratic, in the number of patches.
+
+\subsection{Shifted windows}
+
+If the windows are always the same, patches from different windows never exchange information. Therefore the next layer \textbf{shifts the window grid} (by $\lfloor M/2 \rfloor$ patches), and the new windows cross the borders of the old ones.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \draw[step=0.4, gray!60, very thin] (0,0) grid (3.2,3.2);
+  \draw[step=1.6, very thick] (0,0) grid (3.2,3.2);
+  \node at (1.6,-0.4) {layer $l$: W-MSA};
+  \begin{scope}[xshift=5.5cm]
+    \draw[step=0.4, gray!60, very thin] (0,0) grid (3.2,3.2);
+    \draw[very thick] (0,0) rectangle (3.2,3.2);
+    \foreach \a in {0.8,2.4} { \draw[very thick] (\a,0) -- (\a,3.2); \draw[very thick] (0,\a) -- (3.2,\a); }
+    \node at (1.6,-0.4) {layer $l+1$: SW-MSA};
+  \end{scope}
+  \draw[->, thick] (3.6,1.6) -- (5.1,1.6);
+\end{tikzpicture}
+\caption{Regular and shifted window partitioning ($M = 4$).}
+\end{figure}
+
+After the shift there are more windows, and some of them are smaller. For efficient batched computation the feature map is \textbf{cyclically shifted}, so that the number of windows stays the same; \emph{masked} attention forbids interaction between parts that are not adjacent in the image, and then the shift is reversed.
+
+\subsection{Swin block}
+
+Blocks go in pairs, with regular (W-MSA) and shifted (SW-MSA) windows:
+\begin{align*}
+\hat z^{l} &= \text{W-MSA}\bigl(\LN(z^{l-1})\bigr) + z^{l-1}, &
+z^{l} &= \mathrm{MLP}\bigl(\LN(\hat z^{l})\bigr) + \hat z^{l}, \\
+\hat z^{l+1} &= \text{SW-MSA}\bigl(\LN(z^{l})\bigr) + z^{l}, &
+z^{l+1} &= \mathrm{MLP}\bigl(\LN(\hat z^{l+1})\bigr) + \hat z^{l+1}.
+\end{align*}
+
+\subsection{Architecture}
+
+\begin{enumerate}
+  \item \textbf{Patch partition:} patches of size $4 \times 4$, i.e.\ $\frac H4 \times \frac W4$ tokens of dimension $4 \cdot 4 \cdot 3 = 48$.
+  \item \textbf{Stage 1:} linear embedding to dimension $C$ and Swin blocks.
+  \item \textbf{Stages 2--4:} \emph{patch merging} and Swin blocks. Patch merging concatenates the features of $2 \times 2$ neighbouring patches ($4C$) and applies a linear layer ($4C \to 2C$).
+\end{enumerate}
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+Stage & 1 & 2 & 3 & 4 \\
+\midrule
+Resolution & $\frac H4 \times \frac W4$ & $\frac H8 \times \frac W8$ & $\frac{H}{16} \times \frac{W}{16}$ & $\frac{H}{32} \times \frac{W}{32}$ \\
+Channels & $C$ & $2C$ & $4C$ & $8C$ \\
+Blocks (Swin-T) & 2 & 2 & 6 & 2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Relative position bias}
+
+A learned bias is added inside each window:
+\[
+\mathrm{Attention}(Q,K,V) = \softmax\Bigl(\frac{QK^\top}{\sqrt d} + B\Bigr)V, \qquad Q, K, V \in \R^{M^2 \times d}, \quad B \in \R^{M^2 \times M^2}.
+\]
+The entry of $B$ for two patches depends only on their \textbf{relative} position, not on the absolute ones. Along each axis the offset takes values in $\{-(M-1), \dots, M-1\}$, so the values of $B$ are taken from a smaller learned table $\hat B \in \R^{(2M-1) \times (2M-1)}$:
+\[
+B_{ij} = \hat B\bigl[\mathrm{pos}(i) - \mathrm{pos}(j)\bigr].
+\]
+
+\subsection{Results}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+Model (trained on ImageNet-1K) & Image size & Parameters & FLOPs & Top-1 (\%) \\
+\midrule
+RegNetY-16G & $224^2$ & 84M & 16.0G & 82.9 \\
+EfficientNet-B4 & $380^2$ & 19M & 4.2G & 82.9 \\
+ViT-B/16 & $384^2$ & 86M & 55.4G & 77.9 \\
+DeiT-S & $224^2$ & 22M & 4.6G & 79.8 \\
+DeiT-B & $224^2$ & 86M & 17.5G & 81.8 \\
+Swin-T & $224^2$ & 29M & 4.5G & 81.3 \\
+Swin-S & $224^2$ & 50M & 8.7G & 83.0 \\
+Swin-B & $224^2$ & 88M & 15.4G & 83.5 \\
+Swin-B & $384^2$ & 88M & 47.0G & 84.5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+With ImageNet-22K pre-training Swin-L ($384^2$) reaches $87.3\%$. Swin is also a strong backbone for other tasks: on COCO detection replacing ResNet-50 with Swin-T in Cascade Mask R-CNN raises box AP from $46.3$ to $50.5$; on ADE20K segmentation UperNet with Swin-L reaches $53.5$ mIoU.
+
+\subsection{Video Swin Transformer}
+
+For video the tokens form a 3D grid $T' \times H' \times W'$, and windows become 3D blocks $P \times M \times M$. The next layer shifts the windows along all three axes. For example, for $8 \times 8 \times 8$ tokens and $4 \times 4 \times 4$ windows there are $2^3 = 8$ windows in layer $l$ and $3^3 = 27$ in layer $l+1$.
+
+\section{Neighborhood Attention Transformer}
+
+In Swin the neighbourhood of a token is defined by the window it falls into, so a token near a window border does not see its close neighbours. \textbf{Neighborhood Attention} (Hassani et al., 2022) lets every token (query) attend to its own $k$ nearest neighbours, like a convolution centred at it.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small]
+  \foreach \s/\name in {0/ViT: all tokens, 4.4/Swin: window, 8.8/NAT: neighbourhood} {
+    \begin{scope}[xshift=\s cm]
+      \ifdim \s pt=0pt \fill[gray!35] (0,0) rectangle (3.2,3.2); \fi
+      \ifdim \s pt=4.4pt \fill[gray!35] (0,1.6) rectangle (1.6,3.2); \fi
+      \ifdim \s pt=8.8pt \fill[gray!35] (0.4,1.2) rectangle (2.4,3.2); \fi
+      \fill[black] (1.2,2.0) rectangle (1.6,2.4);
+      \draw[step=0.4, gray, very thin] (0,0) grid (3.2,3.2);
+      \node at (1.6,-0.35) {\name};
+    \end{scope}
+  }
+\end{tikzpicture}
+\caption{Which tokens the black query attends to (grey area).}
+\end{figure}
+
+Let $\rho_1(i), \dots, \rho_k(i)$ be the $k$ nearest neighbours of position $i$. Only their keys and values are used:
+\[
+A_i^k = \begin{bmatrix} Q_i K_{\rho_1(i)}^\top + B_{(i, \rho_1(i))} \\ \vdots \\ Q_i K_{\rho_k(i)}^\top + B_{(i, \rho_k(i))} \end{bmatrix}, \qquad
+V_i^k = \begin{bmatrix} V_{\rho_1(i)} \\ \vdots \\ V_{\rho_k(i)} \end{bmatrix},
+\]
+\[
+\mathrm{NA}_k(i) = \softmax\Bigl(\frac{A_i^k}{\sqrt d}\Bigr)^{\!\top} V_i^k ,
+\]
+where $B$ is the relative position bias.
+
+The architecture is hierarchical, like Swin: an overlapping convolutional tokenizer, then four levels of NAT blocks ($\LN \to \mathrm{NA} \to \LN \to \mathrm{MLP}$ with skip connections) with overlapping downsamplers between them, which halve the spatial size and double the number of channels. In the authors' comparison NAT-T/S/B reach about $83.2/83.7/84.3\%$ on ImageNet, above Swin and ConvNeXt at similar or smaller FLOPs.
+
+\section{ConvNeXt}
+
+ConvNeXt (Liu et al., 2022, ``A ConvNet for the 2020s'', see also Lecture 5) is a purely convolutional network obtained from ResNet-50 by adding design choices from Transformers, mainly Swin. The message of the paper is that much of the advantage of vision Transformers comes not from attention itself but from the training recipe and architectural details.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lc}
+\toprule
+Change (applied one after another) & ImageNet top-1 (\%) \\
+\midrule
+ResNet-50 with the modern training recipe & 78.8 \\
+stage ratio $(3,4,6,3) \to (3,3,9,3)$ & 79.4 \\
+``patchify'' stem: $4 \times 4$ convolution, stride 4 & 79.5 \\
+depthwise convolution (as in ResNeXt) & 78.3 \\
+larger width ($64 \to 96$ channels) & 80.5 \\
+inverted bottleneck ($C \to 4C \to C$, as the MLP in a Transformer) & 80.6 \\
+depthwise convolution moved up in the block & 79.9 \\
+kernel size $3 \to 7$ & 80.6 \\
+ReLU $\to$ GELU & 80.6 \\
+fewer activations & 81.3 \\
+fewer normalizations & 81.4 \\
+BatchNorm $\to$ LayerNorm & 81.5 \\
+separate downsampling layers ($2 \times 2$, stride 2) & \textbf{82.0} \\
+\midrule
+Swin-T (for comparison, 4.5 GFLOPs as ConvNeXt-T) & 81.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+The training recipe (300 epochs, AdamW, Mixup, CutMix, RandAugment, stochastic depth, label smoothing) alone raises ResNet-50 from $76.1\%$ to $78.8\%$.
+
+\paragraph{ConvNeXt block.}
+\[
+y = x + \gamma \odot W_2\, \mathrm{GELU}\bigl(W_1 \LN(\mathrm{DWConv}_{7 \times 7}\, x)\bigr),
+\]
+where $W_1 : C \to 4C$ and $W_2 : 4C \to C$ are $1 \times 1$ convolutions and $\gamma \in \R^C$ is a learned per-channel scale (LayerScale). The depthwise convolution mixes information over space separately in every channel (the role of attention), and the two $1\times1$ convolutions mix channels separately in every position (the role of the MLP). The convolutions have about $49C + 8C^2$ weights, so the large kernel is almost free.
+
+\end{document}

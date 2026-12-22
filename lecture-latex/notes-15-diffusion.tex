@@ -1,0 +1,312 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,shapes.geometric,decorations.pathreplacing,patterns}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\KL}{KL}
+\DeclareMathOperator{\JS}{JS}
+\DeclareMathOperator{\sign}{sign}
+\DeclareMathOperator{\softmax}{softmax}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\LN}{LN}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\Lc}{\mathcal{L}}
+
+\title{Deep Learning 1\\Lecture 15: Diffusion Models}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{DDPM}
+
+DDPM (Denoising Diffusion Probabilistic Models, Ho et al., 2020). Let $x \in \R^n$. We consider $T + 1$ copies of $x$: $x_0, x_1, \dots, x_T$, where $T$ is a hyperparameter. The first one is a real object, $x_0 \sim p_{\text{data}}$, and the last one is pure noise, $x_T \sim \N(0, I)$. The idea is to gradually add noise to an image, and to train a network that removes this noise step by step.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \draw (0,0) rectangle (1.6,1.6);
+  \draw[thick] (0.8,0.75) circle (0.45);
+  \draw[thick] (0.45,1.05) -- (0.5,1.4) -- (0.7,1.18) (1.15,1.05) -- (1.1,1.4) -- (0.9,1.18);
+  \begin{scope}[xshift=3.6cm]
+    \draw (0,0) rectangle (1.6,1.6);
+    \draw[thick, gray] (0.8,0.75) circle (0.45);
+    \draw[thick, gray] (0.45,1.05) -- (0.5,1.4) -- (0.7,1.18) (1.15,1.05) -- (1.1,1.4) -- (0.9,1.18);
+    \foreach \p in {(0.2,0.2),(0.5,1.45),(1.3,0.3),(0.3,0.9),(1.4,1.2),(0.9,0.2),(1.1,0.8),(0.6,0.5),(1.45,0.6),(0.15,1.4)} \fill \p circle (0.03);
+  \end{scope}
+  \node at (6.6,0.8) {$\cdots$};
+  \draw (7.6,0) rectangle (9.2,1.6);
+  \pgfmathsetseed{7}
+  \foreach \i in {1,...,60} \fill ({7.65+1.5*rnd},{0.05+1.5*rnd}) circle (0.025);
+  \node at (0.8,-0.3) {$x_0$}; \node at (4.4,-0.3) {$x_1$}; \node at (8.4,-0.3) {$x_T$};
+  \node at (0.8,-0.75) {$p_{\text{data}}$}; \node at (8.4,-0.75) {$\N(0, I)$};
+  \draw[->] (1.8,0.8) -- node[above] {$q(x_1 \mid x_0)$} (3.4,0.8);
+  \draw[->] (5.4,0.8) -- (6.2,0.8);
+  \draw[->] (7.0,0.8) -- (7.4,0.8);
+  \draw[->] (8.4,-1.05) to[bend left=10] node[below] {$p_\theta(x_{t-1} \mid x_t)$} (0.8,-1.05);
+\end{tikzpicture}
+\caption{The forward process $q$ adds noise, the backward process $p_\theta$ removes it.}
+\end{figure}
+
+\subsection{Forward process}
+
+The forward process is a Markov chain with transition probabilities
+\[
+q(x_t \mid x_{t-1}) = \N\bigl(x_t \mid \sqrt{1 - \beta_t}\, x_{t-1}, \beta_t I\bigr),
+\]
+where $\beta_t$ is a small number. The factor $\sqrt{1 - \beta_t}$ keeps the scale: if $\mathrm{Var}\, x_{t-1} = I$, then $\mathrm{Var}\, x_t = (1 - \beta_t) I + \beta_t I = I$. The distribution of the whole trajectory is
+\[
+q(x_{1:T} \mid x_0) = \prod_{t=1}^T q(x_t \mid x_{t-1}).
+\]
+There is nothing to train here.
+
+\subsection{Backward process}
+
+The backward process is a model with parameters $\theta$:
+\[
+p_\theta(x_{t-1} \mid x_t) = \N\bigl(x_{t-1} \mid \mu_\theta(x_t, t), \Sigma_\theta(x_t, t)\bigr),
+\]
+where the covariance is usually not trained: $\Sigma_\theta(x_t, t) = \beta_t I$. The joint distribution is
+\[
+p_\theta(x_{0:T}) = p(x_T) \prod_{t=1}^T p_\theta(x_{t-1} \mid x_t), \qquad p(x_T) = \N(x_T \mid 0, I).
+\]
+
+\paragraph{Sampling.}
+\begin{enumerate}
+  \item $x_T \sim \N(0, I)$.
+  \item For $t = T, \dots, 1$: $x_{t-1} \sim p_\theta(x_{t-1} \mid x_t)$.
+  \item $x_0$ is the final sample.
+\end{enumerate}
+We want $x_0 \sim p_{\text{data}}$.
+
+\subsection{Training: lower bound on the likelihood}
+
+Maximum likelihood, as for VAE (Lecture 14). Multiply and divide by $q(x_{1:T} \mid x_0)$ and use Jensen's inequality ($\log$ is concave):
+\begin{align*}
+\log p_\theta(x_0) &= \log \int p_\theta(x_{0:T})\, dx_1 \dots dx_T
+= \log \int q(x_{1:T} \mid x_0) \frac{p_\theta(x_{0:T})}{q(x_{1:T} \mid x_0)}\, dx_1 \dots dx_T \\
+&= \log \E_{q(x_{1:T} \mid x_0)} \frac{p_\theta(x_{0:T})}{q(x_{1:T} \mid x_0)}
+\ \ge\ \E_{q(x_{1:T} \mid x_0)} \log \frac{p_\theta(x_{0:T})}{q(x_{1:T} \mid x_0)} \\
+&= \E_{q(x_{1:T} \mid x_0)} \Bigl[ \log p(x_T) + \sum_{t=1}^T \log \frac{p_\theta(x_{t-1} \mid x_t)}{q(x_t \mid x_{t-1})} \Bigr] =: \Lc \to \max_\theta .
+\end{align*}
+
+\paragraph{Naive training.}
+\begin{enumerate}
+  \item Sample a trajectory $x_1 \sim q(x_1 \mid x_0), \dots, x_T \sim q(x_T \mid x_{T-1})$.
+  \item Make a gradient step with $\nabla_\theta \sum_{t=1}^T \log \dfrac{p_\theta(x_{t-1} \mid x_t)}{q(x_t \mid x_{t-1})}$.
+\end{enumerate}
+Each step needs the whole trajectory, i.e.\ $T$ passes of the network, and the estimate of the gradient has a high variance.
+
+\subsection{A better form of the bound}
+
+By the Markov property $q(x_t \mid x_{t-1}) = q(x_t \mid x_{t-1}, x_0)$, so by Bayes' rule
+\[
+q(x_{t-1} \mid x_t, x_0) = \frac{q(x_{t-1}, x_t, x_0)}{q(x_0, x_t)} = \frac{q(x_0)\, q(x_{t-1} \mid x_0)\, q(x_t \mid x_{t-1})}{q(x_0)\, q(x_t \mid x_0)} = \frac{q(x_{t-1} \mid x_0)\, q(x_t \mid x_{t-1})}{q(x_t \mid x_0)} .
+\]
+Hence for $t \ge 2$
+\[
+\frac{1}{q(x_t \mid x_{t-1})} = \frac{1}{q(x_{t-1} \mid x_t, x_0)} \cdot \frac{q(x_{t-1} \mid x_0)}{q(x_t \mid x_0)} ,
+\]
+and the last factors telescope: $\sum_{t=2}^T \log \frac{q(x_{t-1} \mid x_0)}{q(x_t \mid x_0)} = \log q(x_1 \mid x_0) - \log q(x_T \mid x_0)$. Substituting this into $\Lc$ and taking the expectations, we get
+\begin{multline*}
+\Lc = \E_{q(x_{1:T} \mid x_0)} \Bigl[ -\KL\bigl(q(x_T \mid x_0) \,\|\, p(x_T)\bigr) \\
+- \sum_{t=2}^T \KL\bigl(q(x_{t-1} \mid x_t, x_0) \,\|\, p_\theta(x_{t-1} \mid x_t)\bigr) + \log p_\theta(x_0 \mid x_1) \Bigr].
+\end{multline*}
+The first term does not depend on $\theta$. Part of the expectation is now computed analytically (inside the KL), so the estimate has a lower variance.
+
+\paragraph{Several steps at once.} Let $\bar\alpha_t = \prod_{i=1}^t (1 - \beta_i)$. Then
+\[
+q(x_t \mid x_0) = \N\Bigl(x_t \,\Big|\, \prod_{i=1}^t \sqrt{1 - \beta_i}\, x_0, \Bigl(1 - \prod_{i=1}^t (1 - \beta_i)\Bigr) I\Bigr) = \N\bigl(x_t \mid \sqrt{\bar\alpha_t}\, x_0, (1 - \bar\alpha_t) I\bigr).
+\]
+Proof by induction: $x_t = \sqrt{1 - \beta_t}\, x_{t-1} + \sqrt{\beta_t}\, \varepsilon_t$. If $x_{t-1} = \sqrt{\bar\alpha_{t-1}}\, x_0 + \sqrt{1 - \bar\alpha_{t-1}}\, \varepsilon$, then $x_t = \sqrt{\bar\alpha_t}\, x_0 + (\text{sum of independent Gaussian noises})$ with the variance
+\[
+(1 - \beta_t)(1 - \bar\alpha_{t-1}) + \beta_t = 1 - (1 - \beta_t)\bar\alpha_{t-1} = 1 - \bar\alpha_t .
+\]
+So we can get $x_t$ from $x_0$ in one step. Also $q(x_{t-1} \mid x_t, x_0)$ is a product of Gaussian densities in $x_{t-1}$ divided by a constant, so it is Gaussian too. All distributions in the KL terms are Gaussian, and the KL is computed in closed form (Lecture 14). With fixed covariance $\Sigma_\theta = \beta_t I$ it is, up to a constant, $\frac{1}{2\beta_t} \|\tilde\mu_t(x_t, x_0) - \mu_\theta(x_t, t)\|_2^2$, where $\tilde\mu_t$ is the mean of $q(x_{t-1} \mid x_t, x_0)$.
+
+\paragraph{Training.} For an object $x_0$ from the dataset:
+\begin{enumerate}
+  \item $t \sim U\{1, \dots, T\}$, $x_t \sim q(x_t \mid x_0)$;
+  \item gradient step with $\nabla_\theta \KL\bigl(q(x_{t-1} \mid x_t, x_0) \,\|\, p_\theta(x_{t-1} \mid x_t)\bigr)$.
+\end{enumerate}
+One step of training needs one pass of the network. But generation still needs $T$ steps.
+
+\subsection{Comparison of generative models}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccc}
+\toprule
+ & GAN & VAE & Diffusion \\
+\midrule
+Fast inference & $+$ & $+$ & $-$ \\
+No mode collapse & $-$ & $+$ & $+$ \\
+Sample quality & $+$ & $-$ & $+$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+To speed up the inference of diffusion models, we move to continuous time.
+
+\section{Ordinary differential equations}
+
+Let $x_t \in \R^n$, $t \in [0, T]$, and let $f(x_t, t) \in \R^n$ be a vector field:
+\[
+\begin{cases}
+dx_t = f(x_t, t)\, dt, \\
+x_0 = v \in \R^n.
+\end{cases}
+\]
+The solution $x(t)$ is a trajectory that at every point goes along the vector $f(x_t, t)$.
+
+\paragraph{Euler scheme.}
+\[
+x_{t+h} = x_t + h f(x_t, t) + o(h) \approx x_t + h f(x_t, t).
+\]
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \draw[->] (-1.2,0) -- (4,0) node[right] {$x_1$};
+  \draw[->] (0,-1.5) -- (0,2.3) node[left] {$x_2$};
+  \draw[thick] (-0.8,1.6) .. controls (-0.7,0.8) and (0.2,0.9) .. (1.0,1.2) .. controls (1.8,1.5) and (2.6,1.8) .. (2.7,0.6) .. controls (2.8,-0.5) and (2.3,-1.3) .. (1.6,-0.9) .. controls (0.9,-0.5) and (0.0,-0.4) .. (-0.8,-1.0);
+  \fill (-0.8,1.6) circle (0.05) node[left] {$x_0$};
+  \fill (-0.8,-1.0) circle (0.05) node[left] {$x_T$};
+  \fill (1.0,1.2) circle (0.05) node[below] {$x_t$};
+  \draw[->, thick] (1.0,1.2) -- (1.8,1.5) node[above] {$f(x_t, t)$};
+\end{tikzpicture}
+\caption{A solution of the ODE.}
+\end{figure}
+
+\section{Stochastic differential equations}
+
+\[
+\begin{cases}
+dx_t = f(x_t, t)\, dt + g(t)\, dW_t, \quad t \in [0, T], \\
+x_0 \sim p_0,
+\end{cases}
+\]
+where $W_t$ is the standard Wiener process: it has independent increments and $W_{t+h} - W_t \sim \N(0, hI)$. Now the starting point is random and every point also moves in a random direction.
+
+\paragraph{Euler scheme (Euler--Maruyama).} Since $W_{t+h} - W_t$ has the same distribution as $\sqrt h\, \varepsilon_t$,
+\[
+x_{t+h} = x_t + h f(x_t, t) + \sqrt h\, g(t)\, \varepsilon_t, \qquad \varepsilon_t \sim \N(0, I).
+\]
+The solution is a distribution over trajectories. At every moment $x_t \sim p_t$.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \draw[->] (0,0) -- (6.5,0) node[right] {$t$};
+  \draw[->] (0,0) -- (0,3.3);
+  \node[below left] at (0,0) {$0$};
+  \draw[thick] (0,2.4) .. controls (1,2.8) and (1.8,2.7) .. (2.5,2.3) .. controls (3.1,2.0) and (3.5,2.9) .. (4.0,2.6) .. controls (4.5,2.3) and (5,2.8) .. (6,2.7);
+  \draw[thick] (0,1.6) .. controls (1,2.1) and (2,1.9) .. (2.7,1.4) .. controls (3.3,1.0) and (3.6,2.2) .. (4.2,1.8) .. controls (4.8,1.4) and (5.3,1.1) .. (6,1.6);
+  \draw[thick] (0,0.9) .. controls (0.8,1.2) and (1.4,0.6) .. (2.2,0.9) .. controls (3.0,1.2) and (3.4,0.7) .. (4.1,1.1) .. controls (4.8,1.5) and (5.4,1.6) .. (6,1.2);
+  \draw (4.1,0.75) ellipse (0.25 and 2.2);
+  \draw (4.1,0.1) -- (4.1,-0.1) node[below] {$t$};
+  \node at (4.9,3.2) {$x_t \sim p_t$};
+\end{tikzpicture}
+\caption{Trajectories of an SDE. Their cross-section at time $t$ is the distribution $p_t$.}
+\end{figure}
+
+\subsection{Reversing time}
+
+The reverse process with the same marginal distributions $p_t$ (Anderson, 1982) is
+\[
+\begin{cases}
+dx_t = \bigl[f(x_t, t) - g^2(t) \nabla_x \log p_t(x_t)\bigr] dt + g(t)\, dW_t, \\
+x_T \sim p_T, \\
+t : T \to 0,
+\end{cases}
+\]
+where $\nabla_x \log p_t(x_t)$ is called the \textbf{score function}. Its Euler scheme goes backwards in time:
+\[
+x_{t-h} = x_t - h f(x_t, t) + h g^2(t) \nabla_x \log p_t(x_t) + \sqrt h\, g(t)\, \varepsilon_t .
+\]
+So if the score function is known, any SDE can be reversed.
+
+\subsection{Diffusion in continuous time}
+
+\paragraph{Forward SDE.}
+\[
+\begin{cases}
+dx_t = -\frac12 \beta(t)\, x_t\, dt + \sqrt{\beta(t)}\, dW_t, \\
+x_0 \sim p_{\text{data}},
+\end{cases}
+\qquad x_T \approx \N(0, I).
+\]
+This is the continuous version of DDPM. The Euler step with $\beta_t = \beta(t) h$ gives
+\[
+x_{t+h} = \bigl(1 - \tfrac12 \beta_t\bigr) x_t + \sqrt{\beta_t}\, \varepsilon_t \approx \sqrt{1 - \beta_t}\, x_t + \sqrt{\beta_t}\, \varepsilon_t ,
+\]
+which is exactly the forward process of DDPM.
+
+\paragraph{Backward SDE.} Here $f(x_t, t) = -\frac12 \beta(t) x_t$ and $g^2(t) = \beta(t)$:
+\[
+\begin{cases}
+dx_t = \bigl[-\frac12 \beta(t)\, x_t - \beta(t) \nabla_x \log p_t(x_t)\bigr] dt + \sqrt{\beta(t)}\, dW_t, \\
+x_T \sim \N(0, I).
+\end{cases}
+\]
+At inference the step $h$ of the Euler scheme can be any, not the one used in training. So we can generate with fewer steps, trading quality for speed. It remains to learn the score function.
+
+\section{Denoising score matching}
+
+We approximate the score function by a network:
+\[
+s_\theta(x_t, t) \approx \nabla_x \log p_t(x_t),
+\qquad
+\int_0^T \!\! \int p_t(x)\, \bigl\| s_\theta(x, t) - \nabla_x \log p_t(x) \bigr\|_2^2\, dx\, dt \to \min_\theta .
+\]
+We cannot compute $\nabla_x \log p_t$, since $p_t$ depends on the unknown $p_{\text{data}}$. But this problem is equivalent to
+\[
+\E \bigl\| s_\theta(x_t, t) - \nabla_x \log p_t(x_t \mid x_0) \bigr\|_2^2 \to \min_\theta,
+\qquad t \sim U[0, T], \quad x_0 \sim p_{\text{data}}, \quad x_t \sim p_t(x \mid x_0),
+\]
+and the conditional density $p_t(x_t \mid x_0)$ is known: for the forward SDE above it is Gaussian, as $q(x_t \mid x_0)$ in DDPM.
+
+\paragraph{Why they are equivalent.} Fix $t$ and expand both squares. The terms $\E\|s_\theta\|^2$ coincide, and the terms with $\nabla \log p_t$ only do not depend on $\theta$. The cross terms coincide too, since $p_t(x) = \int p_t(x \mid x_0)\, p_{\text{data}}(x_0)\, dx_0$:
+\[
+\begin{aligned}
+\int p_t(x)\, s_\theta^\top \nabla_x \log p_t(x)\, dx
+&= \int s_\theta^\top \nabla_x p_t(x)\, dx \\
+&= \iint s_\theta^\top \nabla_x p_t(x \mid x_0)\, p_{\text{data}}(x_0)\, dx_0\, dx
+= \E_{x_0, x_t}\, s_\theta^\top \nabla_x \log p_t(x_t \mid x_0).
+\end{aligned}
+\]
+So the two losses differ by a constant that does not depend on $\theta$.
+
+\begin{example}
+If $p_t(x_t \mid x_0) = \N(x_t \mid m_t x_0, \sigma_t^2 I)$, i.e.\ $x_t = m_t x_0 + \sigma_t \varepsilon$, then
+\[
+\nabla_x \log p_t(x_t \mid x_0) = -\frac{x_t - m_t x_0}{\sigma_t^2} = -\frac{\varepsilon}{\sigma_t},
+\]
+so learning the score means predicting the noise that was added to $x_0$.
+\end{example}
+
+\section{DDIM}
+
+DDIM (Denoising Diffusion Implicit Models, Song et al., 2020) uses a model trained as DDPM, but replaces the forward process with a non-Markovian one that has the same marginals $q(x_t \mid x_0)$. Its sampling can be deterministic and can skip steps, so it needs far fewer steps than $T$.
+
+\end{document}

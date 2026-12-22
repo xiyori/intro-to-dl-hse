@@ -1,0 +1,293 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,shapes.geometric,decorations.pathreplacing,patterns}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\DeclareMathOperator{\KL}{KL}
+\DeclareMathOperator{\JS}{JS}
+\DeclareMathOperator{\sign}{sign}
+\DeclareMathOperator{\softmax}{softmax}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\LN}{LN}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\Lc}{\mathcal{L}}
+
+\title{Deep Learning 1\\Lecture 14: Autoencoders and Variational Autoencoders}
+\author{Irina Yugay}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Autoencoders}
+
+GANs suffer from mode collapse (Lecture 13). Another family of generative models is the Variational AutoEncoder (VAE). We start with ordinary autoencoders.
+
+\subsection{Manifold hypothesis}
+
+\textbf{Manifold hypothesis:} real data (images, texts, audio) lives on a low-dimensional manifold inside a high-dimensional space. Only a small structured subset of all combinations of features (e.g.\ of pixel values) corresponds to real objects. So we can map data to a space of small dimension and keep its essential properties.
+
+\subsection{Dimensionality reduction}
+
+For objects $x \in \R^D$ we want latent representations $z \in \R^d$:
+\[
+f : \R^D \to \R^d, \qquad f(x) = z, \qquad d < D \quad (d \ll D).
+\]
+
+\paragraph{Linear $f$ (PCA).} Let $X \in \R^{N \times D}$, where $N$ is the number of training samples, and $Z \in \R^{N \times d}$:
+\[
+Z = X \Theta, \quad \Theta \in \R^{D \times d}.
+\]
+To make $Z$ informative we require that the objects can be reconstructed from it:
+\[
+\hat X = Z \Phi, \quad \Phi \in \R^{d \times D}, \qquad X \approx \hat X = X \Theta \Phi .
+\]
+With the squared error,
+\[
+\mathrm{MSE} = \|X - \hat X\|_F^2 = \|X - X \Theta \Phi\|_F^2 \to \min_{\Theta, \Phi}, \qquad \|A\|_F = \sqrt{\textstyle\sum_{i,j} |A_{ij}|^2}.
+\]
+Here $X$ has full rank in general, while $\Theta\Phi$ is a product of $D \times d$ and $d \times D$ matrices, so $\mathrm{rank}(X\Theta\Phi) \le d$. This is a low-rank approximation problem, solved analytically by \textbf{Principal Component Analysis (PCA)}.
+
+\paragraph{Non-linear $f$ (autoencoder).} Now the maps are neural networks: the \textbf{encoder} $f_\theta$ maps $x$ to $z$, the \textbf{decoder} $f_\varphi$ reconstructs $x$ from $z$.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth]
+  \draw (0,1.3) -- (2,0.35) -- (2,-0.35) -- (0,-1.3) -- cycle;
+  \draw (3,0.35) -- (5,1.3) -- (5,-1.3) -- (3,-0.35) -- cycle;
+  \draw (2.3,-0.35) rectangle (2.7,0.35);
+  \node at (-0.4,0) {$x$}; \node at (5.4,0) {$\hat x$}; \node at (2.5,0) {$z$};
+  \node at (0.9,0) {$f_\theta$}; \node at (4.1,0) {$f_\varphi$};
+  \node at (0.9,-1.5) {encoder}; \node at (4.1,-1.5) {decoder};
+\end{tikzpicture}
+\caption{Autoencoder with a bottleneck.}
+\end{figure}
+
+\[
+\E_{x \sim p_{\text{data}}} \|x - \hat x\|_2^2 = \E_{x \sim p_{\text{data}}} \|x - f_\varphi(f_\theta(x))\|_2^2 \to \min_{\varphi, \theta}.
+\]
+
+\paragraph{What if $d > D$?} The model does not learn new features. It only minimizes the loss, so it can copy $x$ into a part of $z$, and the remaining coordinates are noise that the decoder ignores.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \draw (0,-0.6) rectangle (0.3,0.6);
+  \draw (0.3,0.6) -- (1.8,1.4) (0.3,-0.6) -- (1.8,-1.4);
+  \draw (1.8,0) rectangle (2.2,1.4);
+  \draw[pattern=north east lines] (1.8,-1.4) rectangle (2.2,0);
+  \draw (2.2,1.4) -- (3.7,0.6) (2.2,-1.4) -- (3.7,-0.6);
+  \draw (3.7,-0.6) rectangle (4.0,0.6);
+  \node at (-0.3,0) {$x$}; \node at (4.3,0) {$\hat x$}; \node at (2,1.7) {$z$};
+  \node at (1.05,0) {$f_\theta$}; \node at (2.95,0) {$f_\varphi$};
+  \draw[<-] (2.25,0.7) -- (5.2,1.2) node[right] {copy of $x$};
+  \draw[<-] (2.25,-0.7) -- (5.2,-1.2) node[right] {noise};
+\end{tikzpicture}
+\caption{Autoencoder with $d > D$.}
+\end{figure}
+
+\begin{remark}
+Autoencoders are used, for example, to visualize data ($d = 2$ or $3$). Dimensionality reduction by itself is usually an auxiliary task.
+\end{remark}
+
+\subsection{Denoising autoencoder}
+
+The input is corrupted, the target is clean:
+\[
+x_{\text{noise}} = x_{\text{clean}} + \varepsilon, \qquad \varepsilon \sim \N(0, \sigma^2 I),
+\]
+\[
+\E \|x_{\text{clean}} - f_\varphi(f_\theta(x_{\text{noise}}))\|_2^2 \to \min_{\varphi, \theta}.
+\]
+The noise used in training should match the noise we want to remove (for example, drilling sounds on a voice recording). Clean data is needed for training; the noise is added synthetically.
+
+\subsection{Sampling from an autoencoder}
+
+To generate new objects we could keep only the decoder, e.g.\ $z \in \R^{128}$:
+\[
+z \sim \N(0, I), \qquad x_{\text{gen}} = f_\varphi(z).
+\]
+This does not work: nothing forces the encoder outputs to be distributed as $\N(0, I)$. The decoder has learned to work only where the codes of real objects lie, and samples from $\N(0, I)$ may fall far from there.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \draw[->] (0,0) -- (3.6,0) node[below] {$x_1$};
+  \draw[->] (0,0) -- (0,2.9) node[left] {$x_3$};
+  \draw[->] (0,0) -- (1.5,1.5) node[left] {$x_2$};
+  \draw (2.4,2.2) ellipse (0.5 and 0.13);
+  \draw (2.4,0.5) ellipse (0.5 and 0.13);
+  \draw (1.9,2.2) -- (2.9,0.5) (2.9,2.2) -- (1.9,0.5);
+  \foreach \y/\w in {1.9/0.33,1.6/0.16,1.0/0.16,0.75/0.3} \draw[gray] (2.4-\w,\y) -- (2.4+\w,\y);
+  \node at (3.15,2.35) {$X$};
+  \node[align=center] at (1.8,-0.6) {data space $\R^D$};
+  \draw[->, thick] (4.0,1.3) -- node[above] {$f_\theta$} (5.2,1.3);
+  \begin{scope}[shift={(6.6,0.9)}]
+    \draw[->] (-1,0) -- (3,0) node[below] {$z_1$};
+    \draw[->] (0,-0.9) -- (0,2.1) node[left] {$z_2$};
+    \foreach \r in {0.18,0.38,0.6} \draw (0,0) circle (\r);
+    \node at (1.1,-0.6) {$\N(0, I)$};
+    \draw[pattern=north east lines] (1.5,1.35) ellipse (0.35 and 0.17);
+    \draw[pattern=north east lines] (2.15,1.6) ellipse (0.42 and 0.19);
+    \node at (2.6,2.05) {$z = f_\theta(x)$};
+  \end{scope}
+  \node at (7.6,-0.6) {latent space $\R^d$};
+\end{tikzpicture}
+\caption{Left: the data lie on a low-dimensional manifold $X$. Right: their codes occupy some region of the latent space unrelated to $\N(0, I)$, so a sample $z \sim \N(0, I)$ falls where the decoder was never trained.}
+\end{figure}
+
+We need to make the distribution of the encoder outputs close to a known one. This is what VAE does.
+
+\section{Variational autoencoder}
+
+\subsection{Latent variable model}
+
+First consider only the decoder, $z \in \R^d \to x \in \R^D$. As in the EM algorithm, $x$ is observed and $z$ is latent:
+\[
+p(x, z \mid \varphi) = p(x \mid z, \varphi)\, p(z \mid \varphi) = p(x \mid z, \varphi)\, p(z),
+\]
+where we assume that the prior $p(z)$ does not depend on $\varphi$:
+\[
+p(z) = \N(z \mid 0, I), \qquad p(x \mid z, \varphi) = \N\bigl(x \mid \mu_\varphi(z), \Sigma_\varphi(z)\bigr), \quad \mu_\varphi(z) \in \R^D, \; \Sigma_\varphi(z) \in \R^{D \times D}.
+\]
+Maximum likelihood:
+\[
+\log p(x \mid \varphi) = \log \int p(x, z \mid \varphi)\, dz \to \max_\varphi .
+\]
+The integral of a neural network over $z$ cannot be computed, so we build a lower bound.
+
+\subsection{Evidence lower bound (ELBO)}
+
+Let $q(z)$ be an arbitrary distribution over $z$. Since $\int q(z)\, dz = 1$ and $\log p(x \mid \varphi)$ does not depend on $z$,
+\[
+\log p(x \mid \varphi) = \log p(x \mid \varphi) \int q(z)\, dz = \int q(z) \log p(x \mid \varphi)\, dz .
+\]
+Using $p(x, z \mid \varphi) = p(z \mid x, \varphi)\, p(x \mid \varphi)$:
+\begin{align*}
+\log p(x \mid \varphi) &= \int q(z) \log \frac{p(x, z \mid \varphi)}{p(z \mid x, \varphi)}\, dz
+= \int q(z) \log \frac{p(x, z \mid \varphi)\, q(z)}{p(z \mid x, \varphi)\, q(z)}\, dz \\
+&= \int q(z) \log \frac{p(x, z \mid \varphi)}{q(z)}\, dz + \int q(z) \log \frac{q(z)}{p(z \mid x, \varphi)}\, dz \\
+&= \underbrace{\Lc(q, \varphi, x)}_{\text{ELBO}} + \KL\bigl(q(z) \,\|\, \underbrace{p(z \mid x, \varphi)}_{\text{posterior}}\bigr).
+\end{align*}
+Since $\KL \ge 0$, we have $\Lc(q, \varphi, x) \le \log p(x \mid \varphi)$. If $q(z) = p(z \mid x, \varphi)$, then $\KL = 0$ and $\Lc = \log p(x \mid \varphi)$. So we maximize the ELBO.
+
+\subsection{Encoder and decoder}
+
+The distribution $q$ is arbitrary, so we can take $q(z) := q(z \mid x, \theta)$ given by a neural network with parameters $\theta$. This is the \textbf{encoder}; $p(x \mid z, \varphi)$ is the \textbf{decoder}:
+\[
+\Lc(\theta, \varphi) = \int q(z \mid x, \theta) \log \frac{p(x, z \mid \varphi)}{q(z \mid x, \theta)}\, dz \to \max_{\theta, \varphi},
+\qquad q(z \mid x, \theta) = \N\bigl(z \mid \mu_\theta(x), \Sigma_\theta(x)\bigr).
+\]
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \draw (0,1.3) -- (2,0.6) -- (2,-0.6) -- (0,-1.3) -- cycle;
+  \draw (5,0.6) -- (7,1.3) -- (7,-1.3) -- (5,-0.6) -- cycle;
+  \node at (-0.3,0) {$x$}; \node at (1,0) {$\theta$}; \node at (6,0) {$\varphi$};
+  \node (m) at (2.9,0.5) {$\mu_\theta(x)$};
+  \node (s) at (2.9,-0.5) {$\Sigma_\theta(x)$};
+  \node[draw, circle] (z) at (4.4,0) {$z$};
+  \draw[->] (2,0.45) -- (m);
+  \draw[->] (2,-0.45) -- (s);
+  \draw[->] (m) -- (z);
+  \draw[->] (s) -- (z);
+  \draw[->] (z) -- (5,0);
+  \node (m2) at (8.2,0.6) {$\mu_\varphi(z)$};
+  \node (s2) at (8.2,-0.6) {$\Sigma_\varphi(z)$};
+  \draw[->] (7,0.5) -- (m2);
+  \draw[->] (7,-0.5) -- (s2);
+  \node at (1,-1.55) {encoder}; \node at (6,-1.55) {decoder};
+\end{tikzpicture}
+\caption{VAE: the encoder predicts the parameters of the distribution of $z$, the decoder those of $x$.}
+\end{figure}
+
+Here $\mu_\theta(x) \in \R^d$ and $\mu_\varphi(z) \in \R^D$. Full covariance matrices of sizes $d \times d$ and $D \times D$ are too large, so they are taken diagonal:
+\[
+\Sigma_\theta(x) = \diag\bigl(\sigma^2_{\theta, 1}(x), \dots, \sigma^2_{\theta, d}(x)\bigr), \qquad
+\Sigma_\varphi(z) = \diag\bigl(\sigma^2_{\varphi, 1}(z), \dots, \sigma^2_{\varphi, D}(z)\bigr).
+\]
+Pixels are then independent only \emph{for a fixed} $z$; the dependence between them comes from the common latent vector. In practice one can even take $\Sigma_\varphi(z) = I$.
+
+\subsection{Two terms of the loss}
+
+Using $p(x, z \mid \varphi) = p(x \mid z, \varphi)\, p(z)$:
+\begin{align*}
+\Lc(\theta, \varphi) &= \int q(z \mid x, \theta) \log \frac{p(x \mid z, \varphi)\, p(z)}{q(z \mid x, \theta)}\, dz \\
+&= \int q(z \mid x, \theta) \log p(x \mid z, \varphi)\, dz + \int q(z \mid x, \theta) \log \frac{p(z)}{q(z \mid x, \theta)}\, dz \\
+&= \underbrace{\E_{q(z \mid x, \theta)} \log p(x \mid z, \varphi)}_{\text{reconstruction loss (MSE)}} - \underbrace{\KL\bigl(q(z \mid x, \theta) \,\|\, p(z)\bigr)}_{\text{regularization}} \to \max_{\theta, \varphi}.
+\end{align*}
+The first term is responsible for the quality of reconstruction, the second one pushes the distribution of the codes to the prior $\N(0, I)$. After training we sample $z \sim \N(0, I)$ and apply the decoder.
+
+\subsection{Reparameterization trick}
+
+We need gradients with respect to $\varphi$ and $\theta$. With $\varphi$ there is no problem: it is only inside the expectation. But $\theta$ parameterizes the distribution we sample from, so how to differentiate
+\[
+\nabla_\theta\, \E_{q(z \mid x, \theta)} \log p(x \mid z, \varphi)\,?
+\]
+Recall that if $\xi \sim \N(m, s^2)$ and $\varepsilon \sim \N(0, 1)$, then $\xi$ and $m + s \varepsilon$ have the same distribution. Therefore $z \sim \N\bigl(\mu_\theta(x), \Sigma_\theta(x)\bigr)$ can be written as
+\[
+z = \mu_\theta(x) + \Sigma_\theta(x)^{1/2} \varepsilon, \qquad \varepsilon \sim \N(0, I),
+\]
+and
+\[
+\nabla_\theta\, \E_{q(z \mid x, \theta)} \log p(x \mid z, \varphi) = \E_{\varepsilon \sim \N(0, I)} \nabla_\theta \log p\bigl(x \mid z(\mu_\theta(x), \Sigma_\theta(x), \varepsilon), \varphi\bigr).
+\]
+Now the distribution in the expectation does not depend on $\theta$.
+
+\subsection{Reconstruction loss}
+
+With $\mu = \mu_\varphi(z)$, $\Sigma = \Sigma_\varphi(z) = \diag(\sigma_1^2, \dots, \sigma_D^2)$:
+\begin{align*}
+\log p(x \mid z, \varphi) &= \log \Bigl[ \frac{1}{(2\pi)^{D/2} |\Sigma|^{1/2}} \exp\Bigl(-\tfrac12 (x - \mu)^\top \Sigma^{-1} (x - \mu)\Bigr) \Bigr] \\
+&= -\frac D2 \log 2\pi - \frac12 \log |\Sigma| - \frac12 (x - \mu)^\top \Sigma^{-1} (x - \mu) \\
+&= \mathrm{const} - \frac12 \sum_{i=1}^D \log \sigma_i^2 - \frac12 \sum_{i=1}^D \frac{(x_i - \mu_i)^2}{\sigma_i^2}.
+\end{align*}
+For $\Sigma_\varphi(z) = I$:
+\[
+\log p(x \mid z, \varphi) = \mathrm{const} - \frac12 \sum_{i=1}^D (x_i - \mu_i)^2 ,
+\]
+i.e.\ maximizing it is minimizing the MSE between the object $x$ and the decoder output $\mu_\varphi(z)$.
+
+\subsection{Regularization term}
+
+For $\xi_1 \sim \N(\mu_1, \Sigma_1)$, $\xi_2 \sim \N(\mu_2, \Sigma_2)$ in $\R^d$:
+\[
+\KL(\xi_1 \,\|\, \xi_2) = \frac12 \Bigl[ \tr(\Sigma_2^{-1} \Sigma_1) - d + (\mu_2 - \mu_1)^\top \Sigma_2^{-1} (\mu_2 - \mu_1) + \log \frac{|\Sigma_2|}{|\Sigma_1|} \Bigr].
+\]
+In our case $q = \N(\mu_\theta, \Sigma_\theta)$, $p = \N(0, I)$, $\Sigma_\theta = \diag(\sigma_1^2, \dots, \sigma_d^2)$:
+\[
+\KL(q \,\|\, p) = \frac12 \bigl[ \tr \Sigma_\theta - d + \|\mu_\theta\|_2^2 - \log |\Sigma_\theta| \bigr]
+= \frac12 \sum_{i=1}^d \bigl( \sigma_i^2 + \mu_i^2 - \log \sigma_i^2 \bigr) - \frac d2 .
+\]
+The variance must be positive, so the linear head of the encoder outputs $\log \sigma_i^2$, and $\sigma_i^2 = \exp(\log \sigma_i^2)$.
+
+\section{VAE and GAN}
+
+\begin{itemize}
+  \item VAE does not suffer from mode collapse: the samples are diverse and cover the whole data distribution. But the images are blurry, because pixels are modelled by a Gaussian.
+  \item GAN produces sharp, realistic images, but may lose modes and is unstable to train.
+\end{itemize}
+So if image quality matters and mode collapse is not critical, use GANs; if it is important to cover all the diversity of the distribution (e.g.\ in bioinformatics or physics), VAE is a more reasonable choice. There are also hybrids (VAE-GAN), but they can inherit the downsides of both.
+
+\end{document}
